@@ -6,7 +6,9 @@ on-track battles, explains why each one scores the way it does, and draws a
 timeline of every battle in the race so far. Race data comes from
 [OpenF1](https://openf1.org), cached so the deployed demo never calls it.
 
-![The replay broadcast during the 2025 British Grand Prix: running order, the top battle with its gap trend and score breakdown, and the battle timeline](docs/screenshots/replay-british-gp.png)
+**[Watch the live demo](https://f1-battle-detector-summarizer.vercel.app)**
+
+![The replay during the 2025 British Grand Prix, at twice normal speed: the running order, the top battle with its gap trend and score breakdown, and the battle timeline](docs/screenshots/replay-demo.gif)
 
 ## Features
 
