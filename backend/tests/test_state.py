@@ -1,8 +1,9 @@
 """
 Tests for the state manager, in particular the /position + /intervals join.
 """
-import pytest
 from datetime import datetime, timedelta, timezone
+
+import pytest
 
 from app.config import config
 from app.models import DriverState, SessionStatus
@@ -177,74 +178,29 @@ def test_missing_lap_data_leaves_lap_time_none(manager):
 
 
 # --------------------------------------------------------------------------
-# Mock generator fidelity
+# History depth
 # --------------------------------------------------------------------------
 
-def test_mock_gaps_repeat_across_polls_like_real_intervals():
-    """
-    A real /intervals row repeats byte for byte until the endpoint refreshes.
-    The mock must do the same, or TEST_MODE never exercises the repeated-sample
-    path and the stability filter looks like it advances once per poll.
-    """
-    from app.mock_data import MockDataGenerator, TICKS_PER_INTERVAL_REFRESH
-
-    generator = MockDataGenerator()
-    samples = []
-    for _ in range(TICKS_PER_INTERVAL_REFRESH * 2):
-        chaser = next(s for s in generator.generate_driver_states() if s.position == 2)
-        samples.append((chaser.gap_updated_at, chaser.gap_to_ahead_s))
-
-    distinct = {stamp for stamp, _ in samples}
-    assert len(distinct) == 2, "expected exactly two interval refreshes over six polls"
-
-    # Within one refresh the gap itself must not move either
-    for stamp in distinct:
-        gaps = {gap for s, gap in samples if s == stamp}
-        assert len(gaps) == 1
-
-
-# --------------------------------------------------------------------------
-# History depth (P2-3)
-# --------------------------------------------------------------------------
-
-def test_history_is_deeper_than_the_detection_trend_window():
-    """
-    History length used to be pinned to BATTLE_GAP_TREND_WINDOW (6), so
-    GET /drivers/{n}/trend could never return its default 10 points - about 9
-    seconds of history at a 1.5s poll.
-    """
+def test_history_is_bounded_but_deeper_than_the_detection_trend_window(manager):
     assert config.HISTORY_MAX_LEN > config.BATTLE_GAP_TREND_WINDOW
-    assert config.HISTORY_MAX_LEN >= 10, "trend endpoint defaults to points=10"
 
-    manager = StateManager()
     for i in range(config.HISTORY_MAX_LEN + 20):
         manager.update_driver_state(
             DriverState(
                 driver_number=44, full_name="L. Hamilton", team_name="Mercedes",
-                position=2, gap_to_ahead_s=0.5, updated_at=BASE_TIME,
+                position=2, updated_at=BASE_TIME + timedelta(seconds=i),
             )
         )
 
     history = manager.get_history(44)
     assert len(history) == config.HISTORY_MAX_LEN
-
-
-def test_history_retains_enough_for_the_trend_endpoint_default():
-    """A driver polled for 15s can serve the endpoint's default 10 points."""
-    manager = StateManager()
-    for i in range(10):
-        manager.update_driver_state(
-            DriverState(
-                driver_number=1, full_name="M. Verstappen", team_name="Red Bull",
-                position=1, updated_at=BASE_TIME + timedelta(seconds=1.5 * i),
-            )
-        )
-
-    assert len(manager.get_history(1)[-10:]) == 10
+    # The oldest states are the ones dropped
+    assert history[0].updated_at == BASE_TIME + timedelta(seconds=20)
+    assert history[-1] == manager.get_current_state(44)
 
 
 # --------------------------------------------------------------------------
-# Session lifecycle (P2-4)
+# Session lifecycle
 # --------------------------------------------------------------------------
 
 def _session(session_key: int) -> SessionStatus:

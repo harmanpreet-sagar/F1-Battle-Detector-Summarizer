@@ -9,7 +9,7 @@ services:
       - path: ./backend/.env
         required: false
     environment:
-      # Set here so it wins over a DATA_MODE or TEST_MODE left in backend/.env.
+      # Set here so it wins over a DATA_MODE left in backend/.env.
       DATA_MODE: ${DATA_MODE:-replay}
     restart: unless-stopped
     healthcheck:

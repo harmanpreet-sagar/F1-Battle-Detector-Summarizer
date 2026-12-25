@@ -12,8 +12,9 @@ from app.config import config
 from app.ingest import refresh_playback
 from app.replay.broadcast import Broadcast
 from app.replay.engine import RaceReplay
-from app.replay.store import Manifest, SessionStore
-from app.replay.timeline import playback_summary
+from app.replay.manifest import Manifest
+from app.replay.store import SessionStore
+from app.replay.timeline import build_timeline, playback_summary
 from tests import race_rows
 
 
@@ -24,8 +25,8 @@ def test_every_shipped_race_stores_the_summary_its_timeline_gives():
     """
     store = SessionStore()
     for manifest in store.manifests():
-        assert manifest.playback == playback_summary(store.load(manifest.session_key)), \
-            manifest.session_key
+        timeline = build_timeline(store.load(manifest.session_key))
+        assert manifest.playback == playback_summary(timeline), manifest.session_key
 
 
 def test_a_summary_survives_the_manifest_round_trip():

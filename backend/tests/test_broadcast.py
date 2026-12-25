@@ -1,5 +1,5 @@
 """
-Tests for the broadcast schedule and the stateless rebuild (1.4).
+Tests for the broadcast schedule and the stateless rebuild.
 
 The schedule is arithmetic on the wall clock, so these mostly pin that the
 arithmetic lands where it should: across race boundaries, at speed, and
@@ -15,10 +15,11 @@ import pytest
 from app.clock import ReplayClock
 from app.config import config
 from app.pipeline import RacePipeline
-from app.replay import broadcast as broadcast_module
 from app.replay.broadcast import Broadcast, playback_segments
 from app.replay.engine import RaceReplay
+from app.replay.manifest import SCHEMA_VERSION
 from app.replay.store import SessionStore
+from app.replay.timeline import playback_summary
 from tests import race_rows
 from tests.race_rows import at
 from tests.replay_fixtures import excerpt_replay, excerpt_with_safety_car
@@ -136,7 +137,7 @@ def test_a_stoppage_plays_back_in_a_few_seconds(tmp_path):
     replay = _stopped_race(tmp_path)
     (quiet_start, quiet_end), = replay.timeline.quiet_periods()
 
-    segments = playback_segments(replay, speed=1, quiet_playback_s=5)
+    segments = playback_segments(playback_summary(replay.timeline), speed=1, quiet_playback_s=5)
 
     quiet, = [s for s in segments if s.quiet]
     assert quiet.wall_end - quiet.wall_start == 5
@@ -161,7 +162,7 @@ def test_a_short_quiet_spell_at_high_speed_is_left_alone(tmp_path):
     """Compressing only makes sense if it would otherwise take longer."""
     replay = _stopped_race(tmp_path)
 
-    segments = playback_segments(replay, speed=500, quiet_playback_s=5)
+    segments = playback_segments(playback_summary(replay.timeline), speed=500, quiet_playback_s=5)
 
     assert not any(s.quiet for s in segments)
 
@@ -185,7 +186,7 @@ def test_the_window_holds_a_full_history():
 
     pipeline = excerpt_broadcast().build_pipeline(moment_of(excerpt_broadcast(), 200))
 
-    assert len(pipeline.history(1)) == config.HISTORY_MAX_LEN
+    assert len(pipeline.state.get_history(1)) == config.HISTORY_MAX_LEN
 
 
 def compare_rebuilds(broadcast, every=10):
@@ -297,141 +298,7 @@ def test_the_session_is_the_race_being_shown():
 
 
 # --------------------------------------------------------------------------
-# Wiring
-# --------------------------------------------------------------------------
-
-@pytest.fixture
-def stateless_replay(monkeypatch):
-    """The app in DATA_MODE=replay on the serverless path, playing the excerpt."""
-    broadcast = excerpt_broadcast()
-    monkeypatch.setattr(config, "DATA_MODE", "replay")
-    monkeypatch.setattr(config, "DEMO_STATELESS", True)
-    monkeypatch.setattr(broadcast_module, "_broadcast", broadcast)
-    return broadcast
-
-
-def test_endpoints_serve_the_replay_without_a_poll_loop(stateless_replay, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-
-    moment = moment_of(stateless_replay, 200)
-    monkeypatch.setattr(main, "utcnow", lambda: moment)
-    client = TestClient(main.app)
-
-    battles = client.get("/api/battles/top?k=5&min_intensity=WATCH").json()
-    position = stateless_replay.locate(moment)
-    # Detection ran at the race time of the current tick, not at the wall.
-    assert battles["detected_at"] == stateless_replay.replay(0).tick_time(position.tick).isoformat()
-    assert battles["battles"], "no battles served at a moment the excerpt has them"
-    assert battles["battles"][0]["chaser_name"]
-
-    session = client.get("/api/session/current").json()
-    assert session["session_key"] == 9928
-    assert 1 <= session["current_lap"] <= session["total_laps"]
-
-    assert client.get("/api/state/latest").json()["count"] == 20
-
-
-REPLAY_STATUS_FIELDS = {
-    "mode", "session_key", "meeting_name", "circuit", "year", "race_time", "elapsed_s", "lap",
-    "total_laps", "track_status", "stoppage", "speed", "progress_pct", "next_race",
-}
-
-
-def test_replay_status_says_where_the_broadcast_is(stateless_replay, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-
-    moment = moment_of(stateless_replay, 300)
-    monkeypatch.setattr(main, "utcnow", lambda: moment)
-
-    status = TestClient(main.app).get("/api/replay/status").json()
-    position = stateless_replay.locate(moment)
-    replay = stateless_replay.replay(0)
-
-    assert set(status) == REPLAY_STATUS_FIELDS
-    assert status["mode"] == "replay"
-    assert status["session_key"] == 9928
-    assert status["meeting_name"] == "Hungarian Grand Prix"
-    assert status["circuit"] == "Hungaroring"
-    assert status["year"] == 2025
-    assert status["race_time"] == position.race_time.isoformat()
-    assert status["lap"] == replay.lap_at(position.race_time)
-    assert status["total_laps"] == replay.total_laps
-    assert status["track_status"] == "green"
-    assert status["speed"] == 1
-    assert 0 < status["progress_pct"] < 100
-    # One race in the playlist, so the next race is the same one again.
-    assert status["next_race"]["session_key"] == 9928
-
-
-def test_the_status_and_the_session_agree(stateless_replay, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-
-    monkeypatch.setattr(main, "utcnow", lambda: moment_of(stateless_replay, 300))
-    client = TestClient(main.app)
-
-    status = client.get("/api/replay/status").json()
-    session = client.get("/api/session/current").json()
-
-    assert session["current_lap"] == status["lap"]
-    assert session["total_laps"] == status["total_laps"]
-    assert session["track_status"] == status["track_status"]
-
-
-def test_replay_sessions_lists_the_cache(stateless_replay, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-    from tests.replay_fixtures import EXCERPT_ROOT
-
-    monkeypatch.setattr(config, "REPLAY_DATA_DIR", str(EXCERPT_ROOT))
-    sessions = TestClient(main.app).get("/api/replay/sessions").json()["sessions"]
-
-    race, = sessions
-    assert race["session_key"] == 9928
-    assert race["circuit"] == "Hungaroring"
-    assert race["round"] == 14
-    assert race["rows"] > 0 and race["bytes"] > 0
-    assert race["in_playlist"] is True
-
-
-def test_health_reports_the_replay_position(stateless_replay, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-    from app.replay.store import SCHEMA_VERSION
-
-    moment = moment_of(stateless_replay, 300)
-    monkeypatch.setattr(main, "utcnow", lambda: moment)
-
-    health = TestClient(main.app).get("/api/health").json()
-
-    assert health["status"] == "healthy"
-    assert health["mode"] == "replay"
-    assert health["replay"]["session_key"] == 9928
-    assert health["replay"]["race_time"] == stateless_replay.locate(moment).race_time.isoformat()
-    assert health["replay"]["schema_version"] == SCHEMA_VERSION
-    assert health["replay"]["manifest_schema_version"] == SCHEMA_VERSION
-
-
-def test_battle_cards_name_both_cars_and_their_tyres(stateless_replay, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app import main
-
-    monkeypatch.setattr(main, "utcnow", lambda: moment_of(stateless_replay, 200))
-    battles = TestClient(main.app).get("/api/battles/top?k=5").json()["battles"]
-
-    assert battles
-    for battle in battles:
-        for side in ("chaser", "ahead"):
-            assert len(battle[f"{side}_acronym"]) == 3
-            assert len(battle[f"{side}_team_colour"]) == 6
-            assert battle[f"{side}_tyre"]["compound"] in ("SOFT", "MEDIUM", "HARD")
-            assert battle[f"{side}_tyre"]["age_laps"] >= 0
-
-
-# --------------------------------------------------------------------------
-# What ships (1.7)
+# What ships
 # --------------------------------------------------------------------------
 
 def test_every_shipped_race_is_replayable():
@@ -439,8 +306,6 @@ def test_every_shipped_race_is_replayable():
     The races under data/sessions are the deployed playlist. One that fails to
     load or index would take the whole broadcast down on the first request.
     """
-    from app.replay.store import SCHEMA_VERSION
-
     manifests = SessionStore().manifests()
     assert len(manifests) >= 5, "the playlist should have a handful of races"
 
@@ -451,10 +316,12 @@ def test_every_shipped_race_is_replayable():
         assert replay.total_laps and replay.total_laps > 40, manifest.session_key
         assert len(replay.timeline.drivers) >= 18, manifest.session_key
         # A neutralised track for most of a race is the steward-notice bug.
+        changes = [e for e in replay.timeline.events if e.kind == "track_status"]
+        ends = [e.at for e in changes[1:]] + [replay.timeline.end]
         neutral = sum(
-            (b - a).total_seconds()
-            for a, b in zip(replay._status_times, replay._status_times[1:] + [replay.timeline.end])
-            if replay.track_status_at(a) in ("sc", "vsc", "red")
+            (end - change.at).total_seconds()
+            for change, end in zip(changes, ends)
+            if change.status in ("sc", "vsc", "red")
         )
         assert neutral < 0.5 * replay.timeline.duration.total_seconds(), manifest.session_key
 

@@ -1,5 +1,5 @@
 """
-Tests for the replay engine and ReplaySource (1.3).
+Tests for the replay engine and ReplaySource.
 
 The engine's one job is to hand the pipeline, at tick t, exactly what a live
 poll at t would have returned. Most of these pin a way that could quietly stop
@@ -18,11 +18,11 @@ from app.pipeline import RacePipeline, TickData
 from app.replay.broadcast import Broadcast
 from app.replay.engine import RaceReplay, laps_refresh_ticks, play
 from app.replay.store import SessionStore
-from app.sources import ReplaySource, build_source
-from app.sources.base import DataSource
+from app.sources import DataSource, ReplaySource
 from app.state import parse_openf1_timestamp
 from tests import race_rows
-from tests.race_rows import LAP_S, at
+from tests.fakes import FakeWall, StubHealth, first_ticks
+from tests.race_rows import LAP_S
 from tests.replay_fixtures import excerpt_replay, excerpt_store, excerpt_with_safety_car
 
 
@@ -76,8 +76,8 @@ def test_a_tick_is_the_latest_row_per_driver_as_of_its_time(tick):
 
     data = list(replay.ticks(tick, tick))[0][1]
 
-    expected_positions = _latest_by_driver(visible(archive.rows("position"), moment), key=lambda r: r["date"])
-    expected_intervals = _latest_by_driver(visible(archive.rows("intervals"), moment), key=lambda r: r["date"])
+    expected_positions = _latest_by_driver(visible(archive.rows("position"), moment))
+    expected_intervals = _latest_by_driver(visible(archive.rows("intervals"), moment))
     assert by_driver(data.positions) == by_driver(expected_positions)
     assert by_driver(data.intervals) == by_driver(expected_intervals)
 
@@ -164,7 +164,7 @@ def test_a_retired_car_leaves_the_running_order(tmp_path):
     pipeline = play(RacePipeline(ReplayClock(replay.start)), replay)
 
     assert 16 not in {s.driver_number for s in pipeline.current_states()}
-    assert pipeline.history(16) == []
+    assert pipeline.state.get_history(16) == []
     assert {s.driver_number for s in pipeline.current_states()} == {1, 44}
 
 
@@ -179,7 +179,7 @@ def test_a_reset_tick_clears_what_came_before():
 
 
 # --------------------------------------------------------------------------
-# Track status (B4)
+# Track status
 # --------------------------------------------------------------------------
 
 def test_no_battle_is_shown_under_a_safety_car_and_they_come_back_after(tmp_path):
@@ -207,7 +207,7 @@ def test_no_battle_is_shown_under_a_safety_car_and_they_come_back_after(tmp_path
 
 
 # --------------------------------------------------------------------------
-# Lap counter and race length (fixes B7)
+# Lap counter and race length
 # --------------------------------------------------------------------------
 
 def test_the_lap_counter_is_the_leaders_lap():
@@ -232,31 +232,6 @@ def test_total_laps_comes_from_the_classification():
 # ReplaySource
 # --------------------------------------------------------------------------
 
-class FakeWall:
-    """A wall clock the test moves, with a sleep that moves it."""
-
-    def __init__(self, now):
-        self.now = now
-        self.slept = []
-
-    def __call__(self):
-        return self.now
-
-    async def sleep(self, seconds):
-        self.slept.append(seconds)
-        self.now += timedelta(seconds=seconds)
-
-
-async def take(source, count):
-    out, ticks = [], source.ticks()
-    try:
-        for _ in range(count):
-            out.append(await ticks.__anext__())
-    finally:
-        await ticks.aclose()
-    return out
-
-
 def broadcast_of_excerpt(speed=1.0):
     replay = excerpt_replay()
     return Broadcast([replay], speed=speed, epoch=replay.start)
@@ -268,10 +243,6 @@ def test_replay_source_satisfies_the_protocol():
     assert isinstance(source, DataSource)
 
 
-def test_build_source_knows_replay():
-    assert isinstance(build_source("replay", ReplayClock(excerpt_replay().start), None), ReplaySource)
-
-
 def test_joining_mid_race_seeks_from_lights_out():
     """
     The container starts wherever the broadcast is, so its first pass is a
@@ -280,9 +251,9 @@ def test_joining_mid_race_seeks_from_lights_out():
     broadcast = broadcast_of_excerpt()
     wall = FakeWall(broadcast.epoch + timedelta(seconds=30 * 1.5 + 0.1))
     clock = ReplayClock(broadcast.epoch)
-    source = ReplaySource(clock, broadcast=broadcast, health=_NoHealth(), sleep=wall.sleep, wall=wall)
+    source = ReplaySource(clock, broadcast=broadcast, health=StubHealth(), sleep=wall.sleep, wall=wall)
 
-    ticks = asyncio.run(take(source, 31))
+    ticks = asyncio.run(first_ticks(source, 31))
 
     assert ticks[0].reset and not any(t.reset for t in ticks[1:])
     assert clock.now() == broadcast.replay(0).tick_time(30)
@@ -293,9 +264,9 @@ def test_in_steady_state_one_tick_per_tick_of_wall_time():
     broadcast = broadcast_of_excerpt(speed=10)
     wall = FakeWall(broadcast.epoch)
     clock = ReplayClock(broadcast.epoch)
-    source = ReplaySource(clock, broadcast=broadcast, health=_NoHealth(), sleep=wall.sleep, wall=wall)
+    source = ReplaySource(clock, broadcast=broadcast, health=StubHealth(), sleep=wall.sleep, wall=wall)
 
-    asyncio.run(take(source, 6))
+    asyncio.run(first_ticks(source, 6))
 
     replay = broadcast.replay(0)
     assert clock.now() == replay.tick_time(5)
@@ -308,11 +279,11 @@ def test_the_race_starts_over_with_a_reset():
     end = broadcast.epoch + timedelta(seconds=broadcast.duration_s - 0.01)
     wall = FakeWall(end)
     source = ReplaySource(ReplayClock(broadcast.epoch), broadcast=broadcast,
-                          health=_NoHealth(), sleep=wall.sleep, wall=wall)
+                          health=StubHealth(), sleep=wall.sleep, wall=wall)
 
     # The first pass seeks to (about) the last tick; a few more passes cross
     # the end of the playlist.
-    ticks = asyncio.run(take(source, broadcast.replay(0).tick_count + 3))
+    ticks = asyncio.run(first_ticks(source, broadcast.replay(0).tick_count + 3))
 
     assert ticks[0].reset
     assert any(t.reset for t in ticks[1:]), "the next pass through the playlist starts clean"
@@ -327,10 +298,10 @@ def test_the_container_path_shows_what_the_stateless_path_shows():
     target = broadcast.epoch + timedelta(seconds=180 * 1.5 + 0.2)
     wall = FakeWall(target)
     pipeline = RacePipeline(ReplayClock(broadcast.epoch))
-    source = ReplaySource(pipeline.clock, broadcast=broadcast, health=_NoHealth(),
+    source = ReplaySource(pipeline.clock, broadcast=broadcast, health=StubHealth(),
                           sleep=wall.sleep, wall=wall)
 
-    for tick in asyncio.run(take(source, 181)):
+    for tick in asyncio.run(first_ticks(source, 181)):
         pipeline.ingest(tick)
         pipeline.detect()
 
@@ -343,15 +314,8 @@ def _without_duration(battles):
     return [b.model_dump(exclude={"duration_updates"}) for b in battles]
 
 
-class _NoHealth:
-    active_session = False
-
-    def record_successful_position_poll(self):
-        pass
-
-
 # --------------------------------------------------------------------------
-# What the cards show (1.6)
+# What the cards show
 # --------------------------------------------------------------------------
 
 def _state_of(driver, until_tick):

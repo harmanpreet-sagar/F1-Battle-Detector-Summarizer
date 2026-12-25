@@ -5,7 +5,7 @@ Driven by a stub client throughout: the point of the 45-minute guard and of
 the idempotency check is that we fetch a race once and never again, and a test
 suite that hit OpenF1 to prove it would be doing the opposite.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 import asyncio
 
 import pytest

@@ -33,11 +33,8 @@ jobs:
         run: pip install -r requirements-dev.txt
 
       - name: Run tests
-        # DATA_MODE=mock keeps the suite off the network. Nothing here should
-        # reach api.openf1.org, and a test that starts trying to should fail
-        # loudly rather than turn CI red on race weekends.
-        env:
-          DATA_MODE: 'mock'
+        # The suite runs on cached races and stub clients. Nothing here should
+        # reach api.openf1.org.
         run: pytest --cov=app --cov-report=term-missing --cov-report=xml
 
       - name: Upload coverage
