@@ -494,6 +494,14 @@ Phase 0 and 1 were built as a series of fixes, each one reasoned in place, and t
 
 The list is a starting point, not a mandate. Do the items that make the code shorter and clearer, and drop any that turn out to just move complexity around.
 
+**Built** — `app/` went from 5,010 lines to 3,994, with API output identical to before at 240 instants across all six races.
+
+- **One mode object.** `modes.py` is chosen at startup (stateless replay, continuous replay or live), so no request handler checks `DATA_MODE`. `main.py` only assembles the app; the endpoints are in `routes.py`.
+- **Mock mode is gone**, rather than sharing the broadcast's path. Six real races ship with the repo and need no network either, so replay is the default and what CI runs. `TEST_MODE`, `DEMO_WINDOW_TICKS` and `TickData.states` went with it. Mentions of mock elsewhere in this plan are history.
+- **Two unused routes are gone:** `/api/drivers/{n}/trend` and `/api/replay/sessions` (1.5).
+- **Long modules are split:** `battle.py` into detection, `scoring.py` and `stability.py`; the replay's `timeline.py` and `store.py` into events, track status, timeline, manifest and store.
+- **Not done:** `under_yellow` keeps its name, because it is in the API. Live mode still reads no track status, because that would be a feature, not a clean-up.
+
 ---
 
 ## Phase 2 — Post-race Battle Reports
@@ -818,7 +826,7 @@ F1-Battle-Detector-Summarizer/
 
 | Variable | Default | Phase |
 | --- | --- | --- |
-| `DATA_MODE` | `mock` | 0 |
+| `DATA_MODE` | `replay` | 0 |
 | `OPENF1_API_TOKEN` | unset (live mode needs it) | 0 |
 | `REPLAY_PLAYLIST` | curated session keys | 1 |
 | `REPLAY_SPEED` | `5` | 1 |

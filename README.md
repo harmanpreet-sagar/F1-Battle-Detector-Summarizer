@@ -21,8 +21,7 @@ timeline of every battle in the race so far. Race data comes from
 - 🚦 Safety car, VSC and red flag awareness: no battles shown while the field is
   neutralised
 - 📱 Mobile-first responsive design
-- 📡 The same pipeline can run on OpenF1 live timing (`DATA_MODE=live`), or on a
-  scripted mock race for development (`DATA_MODE=mock`)
+- 📡 The same pipeline can run on OpenF1 live timing (`DATA_MODE=live`)
 
 ## Architecture
 
@@ -64,8 +63,6 @@ docker compose up --build
 # Dashboard: http://localhost:8000
 # API docs:  http://localhost:8000/api/docs
 ```
-
-`DATA_MODE=mock docker compose up` plays the scripted mock race instead.
 
 ### Option 2: Manual Setup
 
@@ -110,23 +107,31 @@ F1-Battle-Detector-Summarizer/
 ├── .github/workflows/ci.yml  # Backend tests, frontend lint and build
 ├── backend/
 │   ├── app/
-│   │   ├── main.py           # FastAPI app, polling loops, endpoints
-│   │   ├── openf1_client.py  # OpenF1 API wrapper
+│   │   ├── main.py           # Assembles the FastAPI app
+│   │   ├── routes.py         # The /api endpoints
+│   │   ├── modes.py          # What is being served: replay or live
+│   │   ├── frontend.py       # Serves the exported dashboard at /
+│   │   ├── config.py         # Settings, from environment variables
+│   │   ├── clock.py          # Wall time or race time
 │   │   ├── models.py         # Pydantic data models
-│   │   ├── state.py          # In-memory state manager
-│   │   ├── battle.py         # Battle detection and scoring
-│   │   ├── session.py        # Session lifecycle
+│   │   ├── pipeline.py       # One race: driver state + battle detection
+│   │   ├── state.py          # Driver state and rolling history
+│   │   ├── battle.py         # Finds and describes the battles
+│   │   ├── scoring.py        # The battle score and its parts
+│   │   ├── stability.py      # Shows a battle only once it persists
+│   │   ├── session.py        # The current OpenF1 session (live)
 │   │   ├── health.py         # Health monitoring
-│   │   ├── mock_data.py      # DATA_MODE=mock data generator
-│   │   ├── demo.py           # Mock mode without a poll loop (serverless)
+│   │   ├── openf1_client.py  # OpenF1 API wrapper
 │   │   ├── ingest.py         # `python -m app.ingest` - cache a race
 │   │   ├── replay/
-│   │   │   ├── store.py      # The on-disk race cache and its manifests
+│   │   │   ├── store.py      # The on-disk race cache
+│   │   │   ├── manifest.py   # What each cached race's manifest records
+│   │   │   ├── events.py     # The event types in a race's timeline
+│   │   │   ├── track_status.py  # Race control messages -> track status
 │   │   │   ├── timeline.py   # Cached endpoints -> one event stream
 │   │   │   ├── engine.py     # One race stepped on the live poll grid
 │   │   │   └── broadcast.py  # The shared replay schedule, rebuilt per request
-│   │   ├── sources/          # live, mock and replay DataSources
-│   │   └── config.py         # Configuration
+│   │   └── sources/          # Live and replay DataSources
 │   ├── data/sessions/        # Cached races, one directory per session_key
 │   ├── api/index.py          # Vercel entrypoint (ASGI)
 │   ├── vercel.json
@@ -136,15 +141,14 @@ F1-Battle-Detector-Summarizer/
 ├── frontend/
 │   ├── app/
 │   │   ├── components/       # React components
-│   │   ├── hooks/            # Custom SWR hooks
-│   │   ├── lib/              # API client
+│   │   ├── hooks/            # Data fetching, race clock, timeline state
+│   │   ├── lib/              # API client, formatting and timeline logic
 │   │   ├── types/            # TypeScript types
 │   │   └── page.tsx          # Main dashboard
 │   └── package.json
 ├── Dockerfile                # One image: static dashboard + API + races
 ├── docker-compose.yml
-├── docs/DEPLOY-VERCEL.md     # Deploying both halves to Vercel
-├── PLAN.md                   # Detailed implementation plan
+├── docs/                     # Deployment guide and plans
 └── README.md
 ```
 
@@ -162,13 +166,11 @@ path can serve the frontend at `/` from the same origin.
 
 - `GET /api/state/latest` - All 20 drivers' current state
 - `GET /api/battles/top?k=5` - Top K battles ranked by score
-- `GET /api/drivers/{driver_number}/trend?points=10` - Gap trend for a driver
 
 ### Replay
 
 - `GET /api/replay/status` - Where the broadcast is: race, race time, lap, track
   status, speed, progress and the next race. Outside replay mode only `mode` is set
-- `GET /api/replay/sessions` - Every cached race, from its manifest
 
 ### System
 
@@ -194,9 +196,6 @@ cd frontend
 npm run lint
 npm run build
 ```
-
-(`npm test` is declared in `package.json` but points at a jest that is not
-installed.)
 
 ## Caching a race for replay
 
@@ -239,10 +238,10 @@ intercepting TLS. Point `OPENF1_CA_BUNDLE` at its CA certificate.
 
 ```bash
 cd backend
-DATA_MODE=replay uvicorn app.main:app --reload
+uvicorn app.main:app --reload
 ```
 
-`DATA_MODE=replay` plays the cached races (`REPLAY_PLAYLIST`, or every cached
+`DATA_MODE=replay`, the default, plays the cached races (`REPLAY_PLAYLIST`, or every cached
 race) on a loop through the same pipeline live data uses. It works like a TV
 channel: there is one broadcast, and where it is depends only on the wall
 clock (`REPLAY_EPOCH`, `REPLAY_SPEED`), so every viewer and every server
@@ -301,16 +300,15 @@ Key environment variables (see `.env.example` files):
 - `POLL_POSITIONS_INTERVAL_S` - Position polling frequency (default: 1.5s)
 - `BATTLE_WATCH_SCORE` - Threshold for "WATCH" battles (default: 0.55)
 - `BATTLE_HOT_SCORE` - Threshold for "HOT" battles (default: 0.70)
-- `DATA_MODE` - Where driver data comes from: `live`, `replay` or `mock` (default: `mock`)
-  - `mock` - generated data, never touches the network. What CI runs.
+- `DATA_MODE` - Where driver data comes from: `replay` or `live` (default:
+  `replay`). Anything else stops the app at startup.
+  - `replay` - cached historical races on a loop, no network needed; see
+    "Replaying a cached race"
   - `live` - OpenF1 live timing; needs `OPENF1_API_TOKEN` (paid Sponsor tier)
-  - `replay` - cached historical races on a loop; see "Replaying a cached race"
 - `OPENF1_API_TOKEN` - Sponsor-tier token, required only for `DATA_MODE=live`
-- `TEST_MODE` - Deprecated alias for `DATA_MODE`. Honoured only when `DATA_MODE`
-  is unset (`true` maps to `mock`, `false` to `live`) and warns at startup.
-- `DEMO_STATELESS` - Serve mock data per request instead of from a background
-  poll loop. Defaults on when `VERCEL` is set, off everywhere else.
-- `DEMO_WINDOW_TICKS` - Ticks of mock race replayed per request (default: 48)
+- `DEMO_STATELESS` - Rebuild the replay on each request instead of advancing it
+  in the background. Defaults on when `VERCEL` is set, off everywhere else.
+  Replay only: live mode needs a process that stays up.
 - `CORS_ORIGIN_REGEX` - Origin pattern to allow alongside `CORS_ORIGINS`, for
   preview deployments whose hostname changes on every push
 - `REPLAY_DATA_DIR` - Where cached races live (default: `./data/sessions`,
@@ -335,7 +333,7 @@ Key environment variables (see `.env.example` files):
   unset elsewhere)
 
 `backend/.env` is read on startup. Real environment variables take precedence,
-so `DATA_MODE=mock uvicorn app.main:app` overrides the file.
+so `DATA_MODE=live uvicorn app.main:app` overrides the file.
 
 **Frontend:**
 
@@ -356,12 +354,12 @@ battles, and serves them over REST; the frontend shows the broadcast.
 - ✅ Race ingest and cache (`python -m app.ingest`)
 - ✅ Replay timeline builder
 - ✅ Replay playback (`DATA_MODE=replay`), container and serverless
-- ✅ `/api` routes, replay status and cached-race endpoints
+- ✅ `/api` routes and replay status
 - ✅ Replay UI: header, race clock, track status banner, tyres and team colours
 - ✅ Deployment packaging: replay on Vercel, one-image Docker (1.7)
 - ✅ Replay tests, including every shipped race checked for battles under a safety car (1.8)
 - ✅ Verified on preview and production (1.9)
-- ✅ 322 backend tests
+- ✅ 314 backend tests
 
 Known limits:
 
@@ -372,7 +370,7 @@ Known limits:
   classified position, and lapped cars are never adjacent to the car lapping
   them, so it would need pairing by track position.
 
-See [PLAN.md](./PLAN.md) for the original roadmap.
+See [PLAN.md](./docs/PLAN.md) for the original roadmap.
 
 ## Contributing
 
