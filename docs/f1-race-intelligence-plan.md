@@ -526,6 +526,38 @@ Command: `python -m app.analyze --session-key <key>`
 
 ### 2.2 Battle episodes
 
+> **Mapped 25 Dec 2026, not built yet.** This is the build map for 2.2 and 2.3 together (step "2B"). Where it differs from the text below, the map wins. The counts come from a throwaway prototype on the six cached races, so treat them as rough.
+>
+> **Rules**
+>
+> | Question | Rule |
+> | --- | --- |
+> | When are two cars battling? | Adjacent and within 2.0 s, allowing breaks of up to 1 lap |
+> | Which battles are kept? | Those that reach WATCH or HOT and last at least 1 lap, **or** include a lasting pass |
+> | What is a pass? | The new order holds for 2 laps, or until a pit stop or the finish, and a pit stop didn't cause it |
+> | Outcome | `PASS`, `PASS_AND_REPASS` or `HELD` |
+> | End reason, stored separately | Gap opened, third car, pit stop, retirement, safety car or race end. This replaces the `ENDED_BY_*` outcomes, which overlapped with `PASS` |
+> | Safety cars | Pause the battle; that time doesn't count towards its length |
+> | Lap 1 | Passes don't count, because it's a reshuffle. A fight that carries on into lap 2 is kept |
+> | Swap-backs | A new order that lasts at least 10 s but less than 2 laps is recorded separately, not as a pass, so ranking (2.4) can reward it |
+>
+> **What the prototype showed**
+>
+> - **`/pit` timestamps come late.** About 87% of the places lost around a stop come before its `date`, so they would look like on-track passes. Use the entry time instead: `date` minus the time spent in the lane.
+> - **The gap limit barely matters.** 1.5, 2.0 and 2.5 s gave 548, 570 and 577 battles in total, about 95 a race. Ranking picks the best, so don't tighten the rules yet.
+> - **About 230 lead changes didn't last 2 laps.** Some are data flicker and some are real, hence the swap-back rule.
+> - **A third car getting between the two is the most common ending**, about a third of battles.
+>
+> **Build order**
+>
+> 1. Add pit entry and exit times to the `app.analyze` log.
+> 2. `app/reports/episodes.py`: find the battles.
+> 3. `app/reports/outcomes.py`: label them, and compare passes with `/overtakes`.
+> 4. A `--battles` option on `app.analyze` that prints a race's battles.
+> 5. Tests for each rule on small made-up races, plus the real excerpt.
+>
+> **Done when** every rule has a test, all six races run, the match rate with `/overtakes` is measured, and about 20 battles (a mix of passes, holds and swap-backs) have been checked by hand against race highlights. The hand check matters because `/overtakes` nearly copies the position data, so the two agreeing doesn't prove a label is right.
+
 A battle as a human understands it spans many ticks, and **the drivers swap roles when the pass happens**. The detector's `battle_id` (`{chaser}_{ahead}`) flips at exactly the moment we care about most.
 
 **Segmentation rules** (`app/reports/episodes.py`):
