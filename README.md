@@ -123,6 +123,7 @@ F1-Battle-Detector-Summarizer/
 │   │   ├── health.py         # Health monitoring
 │   │   ├── openf1_client.py  # OpenF1 API wrapper
 │   │   ├── ingest.py         # `python -m app.ingest` - cache a race
+│   │   ├── analyze.py        # `python -m app.analyze` - log a race's close pairs
 │   │   ├── replay/
 │   │   │   ├── store.py      # The on-disk race cache
 │   │   │   ├── manifest.py   # What each cached race's manifest records
@@ -263,6 +264,20 @@ reports the same battles as a server that has run since lights out; only
 `duration_updates` can come out lower. Red-flag stoppages play back in
 `REPLAY_QUIET_PLAYBACK_S` seconds rather than as a frozen screen.
 
+## Analyzing a cached race
+
+```bash
+cd backend
+python -m app.analyze --session-key 9928          # print a summary
+python -m app.analyze --session-key 9928 --save   # also write the full log
+```
+
+`app.analyze` runs a whole race through the detector in about 6 seconds and logs
+every pair of cars within 3 seconds of each other at every tick, not just the
+battles worth showing, along with the full running order. It is the first step
+towards post-race battle reports. The log normally stays in memory; `--save`
+writes it to `backend/data/derived/`, which is not committed.
+
 ## Deployment
 
 ### Vercel (both halves, replay on a loop)
@@ -359,7 +374,8 @@ battles, and serves them over REST; the frontend shows the broadcast.
 - ✅ Deployment packaging: replay on Vercel, one-image Docker (1.7)
 - ✅ Replay tests, including every shipped race checked for battles under a safety car (1.8)
 - ✅ Verified on preview and production (1.9)
-- ✅ 314 backend tests
+- ✅ Post-race analyzer (`python -m app.analyze`), the first step of battle reports (2.1)
+- ✅ 334 backend tests
 
 Known limits:
 

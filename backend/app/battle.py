@@ -1,14 +1,20 @@
 """
 Battle detection: which adjacent cars are fighting, and how hard.
 
+It happens in two steps. `measure_pairs` takes a reading of every close pair,
+good fight or not; `BattleDetector` keeps the readings worth showing. The post-race
+analyzer (app.analyze) uses the first step alone, because a battle's story
+includes the ticks where it fell below the threshold.
+
 The numbers come from app.scoring; app.stability decides when a battle has
 lasted long enough to show.
 """
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Dict, List, Optional
 
 from app.config import config
-from app.models import Battle, BattleFlags, DriverState
+from app.models import Battle, BattleFlags, DriverState, ScoreBreakdown
 from app.scoring import (
     calculate_closing_rate,
     calculate_pace_delta,
@@ -23,6 +29,23 @@ from app.stability import StabilityFilter
 # Track statuses under which nobody may race. A red flag belongs here too:
 # whatever gaps are left over from before it are not a battle.
 NOT_RACING = ("yellow", "sc", "vsc", "red")
+
+
+@dataclass(frozen=True)
+class PairReading:
+    """
+    One tick's measurement of two neighbouring cars within BATTLE_MAX_GAP_S.
+
+    `intensity` is "NONE" for a pair that is close but not a battle.
+    """
+    chaser: DriverState
+    ahead: DriverState
+    gap_s: float
+    closing_rate: Optional[float]   # s/s, negative = closing
+    pace_delta: Optional[float]     # s/lap, negative = chaser is faster
+    flags: BattleFlags
+    breakdown: ScoreBreakdown
+    intensity: str                  # HOT | WATCH | NONE
 
 
 def within_one_second(season: Optional[int]) -> str:
@@ -72,18 +95,14 @@ def _explain(
     return " • ".join(parts) or f"Gap: {gap:.3f}s"
 
 
-def _assess(
+def _measure_pair(
     chaser: DriverState,
     ahead: DriverState,
     chaser_history: List[DriverState],
     ahead_history: List[DriverState],
     track_status: Optional[str],
-    season: Optional[int],
-) -> Optional[Battle]:
-    """The battle between two neighbouring cars, or None if there isn't one."""
-    if not _in_range(chaser, ahead):
-        return None
-
+) -> PairReading:
+    """Trends, score and intensity for two cars already known to be in range."""
     gap = chaser.gap_to_ahead_s
     closing_rate = calculate_closing_rate(chaser_history)
     pace_delta = calculate_pace_delta(chaser_history, ahead_history)
@@ -94,13 +113,49 @@ def _assess(
             chaser.data_confidence != "high" or ahead.data_confidence != "high"
         ),
     )
-
     breakdown = score_breakdown(gap, closing_rate, pace_delta, flags)
     is_closing = closing_rate is not None and closing_rate < 0
-    intensity = _classify(breakdown.score, gap, is_closing)
-    if intensity == "NONE":
-        return None
 
+    return PairReading(
+        chaser=chaser,
+        ahead=ahead,
+        gap_s=gap,
+        closing_rate=closing_rate,
+        pace_delta=pace_delta,
+        flags=flags,
+        breakdown=breakdown,
+        intensity=_classify(breakdown.score, gap, is_closing),
+    )
+
+
+def measure_pairs(
+    driver_states: List[DriverState],
+    driver_histories: Dict[int, List[DriverState]],
+    track_status: Optional[str] = None,
+) -> List[PairReading]:
+    """A reading for every pair of neighbours in range, from the front back."""
+    running_order = sorted(driver_states, key=lambda state: state.position)
+    return [
+        _measure_pair(
+            chaser,
+            ahead,
+            driver_histories.get(chaser.driver_number, []),
+            driver_histories.get(ahead.driver_number, []),
+            track_status,
+        )
+        for ahead, chaser in zip(running_order, running_order[1:])
+        if _in_range(chaser, ahead)
+    ]
+
+
+def _to_battle(
+    reading: PairReading,
+    chaser_history: List[DriverState],
+    season: Optional[int],
+) -> Battle:
+    """A reading in the shape the API serves, with its rank and wording."""
+    chaser, ahead = reading.chaser, reading.ahead
+    score = reading.breakdown.score
     trend = [
         state for state in chaser_history[-config.BATTLE_GAP_TREND_WINDOW:]
         if state.gap_to_ahead_s is not None
@@ -111,19 +166,21 @@ def _assess(
         ahead_driver_number=ahead.driver_number,
         chaser_position=chaser.position,
         ahead_position=ahead.position,
-        gap_now_s=gap,
-        closing_rate_s_per_s=closing_rate,
-        pace_delta_s_per_lap=pace_delta,
-        battle_score=breakdown.score,
-        score_breakdown=breakdown,
+        gap_now_s=reading.gap_s,
+        closing_rate_s_per_s=reading.closing_rate,
+        pace_delta_s_per_lap=reading.pace_delta,
+        battle_score=score,
+        score_breakdown=reading.breakdown,
         points_at_stake=points_at_stake(ahead.position),
-        rank_score=rank_score(breakdown.score, ahead.position),
-        intensity=intensity,
-        explanation=_explain(gap, closing_rate, pace_delta, flags, season),
+        rank_score=rank_score(score, ahead.position),
+        intensity=reading.intensity,
+        explanation=_explain(
+            reading.gap_s, reading.closing_rate, reading.pace_delta, reading.flags, season
+        ),
         trend_gap_s=[state.gap_to_ahead_s for state in trend],
         # Position-row times, not gap sample times, so these often repeat.
         trend_timestamps=[state.updated_at for state in trend],
-        flags=flags,
+        flags=reading.flags,
     )
 
 
@@ -179,19 +236,15 @@ class BattleDetector:
         it, and a wall clock default would silently stretch the eviction window
         at replay speed. `season` only affects the wording.
         """
-        running_order = sorted(driver_states, key=lambda state: state.position)
-
         battles = []
-        for ahead, chaser in zip(running_order, running_order[1:]):
-            battle = _assess(
-                chaser,
-                ahead,
-                driver_histories.get(chaser.driver_number, []),
-                driver_histories.get(ahead.driver_number, []),
-                track_status,
-                season,
+        for reading in measure_pairs(driver_states, driver_histories, track_status):
+            if reading.intensity == "NONE":
+                continue
+            chaser = reading.chaser
+            battle = _to_battle(
+                reading, driver_histories.get(chaser.driver_number, []), season
             )
-            if battle and self._stability.admit(battle, gap_sample_time(chaser), now):
+            if self._stability.admit(battle, gap_sample_time(chaser), now):
                 battles.append(battle)
 
         self._stability.evict(now)

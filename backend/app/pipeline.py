@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, FrozenSet, List, Optional
 
-from app.battle import BattleDetector
+from app.battle import BattleDetector, PairReading, measure_pairs
 from app.clock import Clock
 from app.models import Battle, DriverState
 from app.state import StateManager
@@ -94,14 +94,9 @@ class RacePipeline:
         if not driver_states and self.detected_at is None:
             return []
 
-        driver_histories = {
-            driver.driver_number: self.state.get_history(driver.driver_number)
-            for driver in driver_states
-        }
-
         battles = self.detector.detect(
             driver_states,
-            driver_histories,
+            self._driver_histories(),
             self._track_status,
             now=self.clock.now(),
             season=self._season,
@@ -124,7 +119,23 @@ class RacePipeline:
         self._track_status = None
         self._season = None
 
-    # -- read-only views used by the API --------------------------------
+    # -- read-only views used by the API and the analyzer ---------------
+
+    def _driver_histories(self) -> Dict[int, List[DriverState]]:
+        return {
+            driver.driver_number: self.state.get_history(driver.driver_number)
+            for driver in self.state.get_all_current_states()
+        }
+
+    def pair_readings(self) -> List[PairReading]:
+        """
+        Every close pair as of the last ingest, including those too tame to show.
+
+        Unlike `detect`, this skips the stability filter and changes nothing.
+        """
+        return measure_pairs(
+            self.current_states(), self._driver_histories(), self._track_status
+        )
 
     def current_states(self) -> List[DriverState]:
         return self.state.get_all_current_states()

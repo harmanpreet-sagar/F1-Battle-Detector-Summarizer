@@ -511,6 +511,13 @@ The list is a starting point, not a mandate. Do the items that make the code sho
 
 ### 2.1 Batch analyzer
 
+> **Built 25 Dec 2026** in `app/analyze.py`. What differs from the plan below:
+>
+> - **The log also holds the full running order**, retired cars, pit stop counts and tyres at every tick. Without the order, a pass that happens once the gap is over `BATTLE_MAX_GAP_S` can't be seen.
+> - **It stays in memory.** A race takes about 6 s to analyze, so nothing is written unless `--save` is given, which writes `data/derived/{session_key}/battle_log.json.gz` (gitignored).
+> - **The laps table is deferred to Phase 3**, its main user. It can be rebuilt from the raw cache.
+> - **Raw and penalised scores are both logged.** Gaps refresh about every 4 s but confidence drops to medium after 3 s, so 41–60% of close-pair readings take the ×0.7 data-quality penalty on normal data. Judge that in 2.8 before changing it, because a fix changes the live demo.
+
 Command: `python -m app.analyze --session-key <key>`
 
 - Runs `ReplaySource` in fast mode through a fresh `RacePipeline`.

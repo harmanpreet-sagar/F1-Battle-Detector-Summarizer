@@ -39,6 +39,8 @@ Thumbs.db
 # Data
 backend/data/*.db
 backend/data/*.db-journal
+# Rebuilt in seconds by `python -m app.analyze --save`
+backend/data/derived/
 
 # Logs
 *.log
