@@ -106,6 +106,20 @@ def test_the_end_is_the_last_event(tmp_path):
     assert timeline.duration.total_seconds() == pytest.approx(LAPS * LAP_S, abs=5)
 
 
+def test_the_race_ends_with_the_last_car_not_the_last_flag(tmp_path):
+    """Marshals show and clear yellows for minutes after the cars have parked."""
+    rows = race_rows.endpoints(race_control=race_rows.race_control_rows() + [
+        {"date": race_rows.iso(at(LAPS * LAP_S + seconds)), "category": "Flag",
+         "flag": flag, "scope": "Sector", "message": f"{flag} IN TRACK SECTOR 1"}
+        for seconds, flag in ((590, "YELLOW"), (600, "CLEAR"))
+    ])
+
+    timeline = timeline_of(tmp_path, rows)
+
+    assert timeline.end == timeline_of(tmp_path / "quiet").end
+    assert timeline.events[-1].at <= timeline.end
+
+
 def test_events_until_slices_the_stream(tmp_path):
     timeline = timeline_of(tmp_path)
 
@@ -460,7 +474,7 @@ def test_a_stoppage_shows_up_as_a_quiet_period(tmp_path):
     A red flag empties the feed. Replaying that at race speed is a frozen
     screen, so the broadcast compresses it - which needs it found first.
     """
-    stoppage_starts, stoppage_ends = 120.0, 900.0
+    stoppage_starts, stoppage_ends = 120.0, 300.0
     rows = race_rows.endpoints(
         position=[r for r in race_rows.position_rows()
                   if not _inside(r["date"], stoppage_starts, stoppage_ends)],
@@ -512,6 +526,21 @@ def test_a_car_that_stops_reporting_is_retired(tmp_path):
     assert retirement.reason == "no data"
     # Two laps of grace, so the car is not dropped over one missed poll.
     assert retirement.at >= at(stops_at) + timedelta(seconds=2 * LAP_S)
+
+
+def test_a_finisher_who_goes_quiet_after_the_flag_is_not_retired(tmp_path):
+    """The winner parks while the rest are still coming home."""
+    parks_at = LAP_S
+    rows = race_rows.endpoints(
+        position=race_rows.position_rows(until_s={16: parks_at}),
+        intervals=race_rows.interval_rows(until_s={16: parks_at}),
+        race_control=race_rows.race_control_rows() + [
+            {"date": race_rows.iso(at(parks_at + 5)), "category": "Flag",
+             "flag": "CHEQUERED", "scope": "Track", "message": "CHEQUERED FLAG"},
+        ],
+    )
+
+    assert kinds(timeline_of(tmp_path, rows), "retirement") == []
 
 
 def test_a_classified_dnf_is_retired_even_at_the_very_end(tmp_path):

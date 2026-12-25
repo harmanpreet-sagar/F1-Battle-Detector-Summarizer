@@ -364,6 +364,20 @@ def test_the_command_caches_a_race_and_reports_it(monkeypatch, capsys, tmp_path)
     assert SessionStore(tmp_path).has(SESSION_KEY)
 
 
+def test_a_dry_run_says_whether_it_would_fetch(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(config, "INGEST_REQUEST_PAUSE_S", 0)
+    argv = ["--session-key", str(SESSION_KEY), "--data-dir", str(tmp_path)]
+
+    cli(monkeypatch, argv + ["--dry-run"])
+    assert capsys.readouterr().out == f"would fetch session {SESSION_KEY}\n"
+
+    cli(monkeypatch, argv)
+    capsys.readouterr()
+
+    cli(monkeypatch, argv + ["--dry-run"])
+    assert capsys.readouterr().out == f"session {SESSION_KEY} is already cached; would fetch nothing\n"
+
+
 def test_the_command_lists_what_is_cached(monkeypatch, capsys, tmp_path):
     run(ingestor(tmp_path).run(session_key=SESSION_KEY))
 

@@ -86,6 +86,19 @@ def test_detect_with_no_state_returns_empty():
     assert pipeline.detected_at is None
 
 
+def test_no_battles_outlive_the_last_driver():
+    pipeline, clock = new_pipeline()
+    assert mature(pipeline, clock)
+
+    clock.set(RACE_TIME + timedelta(minutes=1))
+    pipeline.ingest(TickData(retired=[1, 44]))
+
+    assert pipeline.detect() == []
+    assert pipeline.latest_battles() == []
+    # Not None, which the API reports as still waiting for data.
+    assert pipeline.detected_at == clock.now()
+
+
 # --------------------------------------------------------------------------
 # Detection from rows
 # --------------------------------------------------------------------------

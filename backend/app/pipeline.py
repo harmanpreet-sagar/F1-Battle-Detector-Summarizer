@@ -89,7 +89,9 @@ class RacePipeline:
         Call it once per ingest, not once per HTTP request (see BattleDetector).
         """
         driver_states = self.state.get_all_current_states()
-        if not driver_states:
+        # Nothing has arrived yet. Once it has, an empty order still goes through
+        # detection, or the last battles would stay on show.
+        if not driver_states and self.detected_at is None:
             return []
 
         driver_histories = {

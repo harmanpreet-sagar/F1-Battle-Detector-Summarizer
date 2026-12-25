@@ -386,7 +386,7 @@ Two projects from this one repo, as `docs/DEPLOY-VERCEL.md` describes: `backend/
   - **A warm request** is ~30ms.
   - **The bundle** is ~25 MB (deps ~20 MB) against the 250 MB limit.
   - If the cold start matters on a preview deployment, the fix is to store each race's start, end and stoppages in its manifest at ingest and build a race's timeline only when the broadcast reaches it.
-- **The Docker image is built and verified** (264 MB). `/` serves the dashboard, `/api/docs` and `/api/health` answer from the same port, an unknown path returns 404, and the container indexes all six races in ~1.3s at startup before joining the broadcast. Its quiet periods are all after the chequered flag, where the feed thins out during the cool-down lap. Each race keeps 3-12 minutes of post-race data, so ending races at the flag is a small polish for later.
+- **The Docker image is built and verified** (264 MB). `/` serves the dashboard, `/api/docs` and `/api/health` answer from the same port, an unknown path returns 404, and the container indexes all six races in ~1.3s at startup before joining the broadcast. Its quiet periods are all after the chequered flag, where the feed thins out during the cool-down lap. A race ends with the last timing data from a car, 1-4 minutes after the flag.
 - **Verified on Vercel** in 1.9, on the PR #14 preview.
 
 ### 1.8 Tests (network-free, CI stays green on race weekends)

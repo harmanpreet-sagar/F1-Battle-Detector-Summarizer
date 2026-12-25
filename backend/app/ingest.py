@@ -226,7 +226,7 @@ class RaceIngestor:
                 )
                 if not dry_run:
                     existing = await self._top_up(existing, session)
-                return IngestResult(manifest=existing, fetched=False)
+                return IngestResult(manifest=existing, fetched=False, dry_run=dry_run)
             logger.info("Cache is incomplete; refetching.")
 
         if dry_run:
@@ -429,7 +429,11 @@ async def main(argv: Optional[List[str]] = None) -> int:
         await openf1_client.close()
 
     if result.dry_run:
-        print(f"would fetch session {result.session_key}")
+        # Only a race that is already cached has endpoints on record here.
+        if result.manifest.endpoints:
+            print(f"session {result.session_key} is already cached; would fetch nothing")
+        else:
+            print(f"would fetch session {result.session_key}")
         return 0
 
     print(format_report(result.manifest))

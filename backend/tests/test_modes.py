@@ -9,13 +9,16 @@ import time
 from fastapi.testclient import TestClient
 import pytest
 
-from app import modes
+from app import modes, session
 from app.clock import ReplayClock
 from app.config import DATA_MODES, resolve_data_mode, resolve_stateless
+from app.health import health_manager
 from app.main import create_app
 from app.modes import ContinuousReplay, LiveMode, StatelessReplay, choose_mode, poll_session
+from app.openf1_client import OpenF1APIError
 from app.pipeline import RacePipeline
 from app.replay.broadcast import Broadcast
+from tests.fakes import StubHealth
 from tests.replay_fixtures import excerpt_replay
 
 
@@ -112,6 +115,39 @@ def test_the_server_plays_the_race_in_the_background():
 
         assert client.get("/api/battles/top").json()["battles"]
         assert client.get("/api/health").json()["status"] == "healthy"
+
+
+def test_a_crashed_replay_is_logged_and_reported_at_once(monkeypatch, caplog):
+    """Not at shutdown, and not as an OpenF1 outage: replay never calls OpenF1."""
+    monkeypatch.setattr(health_manager, "feed_stopped", False)
+
+    class NoRaces:
+        def locate(self, now):
+            raise FileNotFoundError("no cached races")
+
+    with TestClient(create_app(ContinuousReplay(NoRaces()))) as client:
+        deadline = time.monotonic() + 10
+        while not health_manager.feed_stopped:
+            assert time.monotonic() < deadline, "the crash was never reported"
+            time.sleep(0.02)
+
+        assert "no cached races" in caplog.text
+        health = client.get("/api/health").json()
+        assert health["status"] == "unhealthy"
+        assert "crashed" in health["message"]
+
+
+def test_a_failed_session_poll_counts_as_an_error(monkeypatch):
+    class Down:
+        async def get_latest_session(self):
+            raise OpenF1APIError("HTTP 503")
+
+    health = StubHealth()
+    monkeypatch.setattr(session, "openf1_client", Down())
+    monkeypatch.setattr(session, "health_manager", health)
+
+    assert asyncio.run(session.SessionManager().update_current_session()) is False
+    assert health.errors == 1
 
 
 def test_a_new_live_session_clears_the_pipeline(monkeypatch):

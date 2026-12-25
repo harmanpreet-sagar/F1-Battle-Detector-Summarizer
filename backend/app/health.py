@@ -19,6 +19,8 @@ class HealthManager:
         self.error_timestamps = deque(maxlen=100)
         self.openf1_connected = False
         self.active_session = False
+        # Set when a source crashed for good, so no more data is coming.
+        self.feed_stopped = False
 
     def record_successful_position_poll(self):
         self.last_successful_poll_positions = utcnow()
@@ -46,7 +48,9 @@ class HealthManager:
         error_count = self.get_error_count_last_minute()
         data_delay = self.get_data_delay()
 
-        if not self.openf1_connected:
+        if self.feed_stopped:
+            status, message = "unhealthy", "The data feed has crashed; see the server log"
+        elif not self.openf1_connected:
             status, message = "unhealthy", "Cannot connect to OpenF1 API"
         elif error_count > 10:
             status, message = "degraded", f"High error rate: {error_count} errors/min"
