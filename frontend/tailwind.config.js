@@ -9,7 +9,6 @@ module.exports = {
     extend: {
       colors: {
         'f1-red': '#E10600',
-        'f1-dark': '#15151E',
         // Direction A: the timing tower. Darkest at the page, lifting toward cards.
         ink: {
           950: '#0B0B10', // page

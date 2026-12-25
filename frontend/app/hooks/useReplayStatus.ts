@@ -1,8 +1,8 @@
 /**
  * SWR hook for the replay broadcast's position.
  *
- * Safe to call in every mode: outside replay the backend answers with only
- * `mode` set, which is how the page decides what header to draw.
+ * Polled in live mode too: there the backend answers with only `mode` set,
+ * which is how the page decides what header to draw.
  */
 import useSWR from 'swr'
 import { fetcher } from '../lib/api-client'

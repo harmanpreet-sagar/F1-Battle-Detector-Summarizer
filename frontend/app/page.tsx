@@ -7,13 +7,14 @@ import { ConnectionStatus } from './components/ConnectionStatus'
 import { Footer } from './components/Footer'
 import { LiveHeader, ReplayHeader } from './components/ReplayHeader'
 import { RunningOrder } from './components/RunningOrder'
-import { TrackStatusBanner, isNeutralised } from './components/TrackStatusBanner'
+import { TrackStatusBanner } from './components/TrackStatusBanner'
 import { UpNext } from './components/UpNext'
 import { useBattleTimeline } from './hooks/useBattleTimeline'
 import { useBattles } from './hooks/useBattles'
 import { useReplayStatus } from './hooks/useReplayStatus'
 import { useRunningOrder } from './hooks/useRunningOrder'
 import { useSession } from './hooks/useSession'
+import { isNeutralised } from './lib/track-status'
 
 export default function Home() {
   // More than the cards show: the timeline wants every pair, not just the top few.
@@ -22,9 +23,10 @@ export default function Home() {
   const { session } = useSession()
   const { status, isReplay } = useReplayStatus()
 
-  // Freshness against the wall clock means nothing for a 2025 race, and the
-  // banner must never say LIVE over a replay.
-  const shownStatus = isReplay ? (battlesError ? 'reconnecting' : 'replay') : connectionStatus
+  // The strip must never say LIVE over a replay, whose header already says
+  // REPLAY, so there it only appears if the feed drops.
+  const replayStatus = battlesError ? 'reconnecting' : null
+  const shownStatus = isReplay ? replayStatus : connectionStatus
   const trackStatus = isReplay ? status?.track_status : session?.track_status
   const neutralised = isNeutralised(trackStatus)
   const lap = isReplay ? status?.lap : session?.current_lap
@@ -41,8 +43,7 @@ export default function Home() {
 
   return (
     <div className="min-h-screen">
-      {/* In replay the header says REPLAY; the strip only returns if the feed drops. */}
-      {shownStatus !== 'replay' && <ConnectionStatus status={shownStatus} />}
+      {shownStatus && <ConnectionStatus status={shownStatus} />}
 
       {isReplay && status ? (
         <ReplayHeader status={status} neutralisedLaps={timeline.neutralisedLaps} />

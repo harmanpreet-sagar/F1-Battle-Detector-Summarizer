@@ -10,10 +10,6 @@ const BANNERS: Partial<Record<TrackStatus, { text: string; className: string }>>
   red: { text: 'Red Flag', className: 'bg-red-700 text-white' },
 }
 
-export function isNeutralised(status: TrackStatus | null | undefined): boolean {
-  return status === 'sc' || status === 'vsc' || status === 'red'
-}
-
 interface TrackStatusBannerProps {
   status: TrackStatus | null | undefined
   stoppage?: boolean | null

@@ -1,5 +1,4 @@
 /** A tyre compound as the broadcast draws it: a coloured ring and a letter. */
-import type { Tyre } from '../types/api'
 
 const COMPOUNDS: Record<string, { letter: string; className: string; name: string }> = {
   SOFT: { letter: 'S', className: 'border-red-500 text-red-400', name: 'Soft' },
@@ -37,8 +36,4 @@ export function TyreBadge({ compound, ageLaps, showAge = false, size = 'md' }: T
       )}
     </span>
   )
-}
-
-export function TyreFromBattle({ tyre, showAge }: { tyre?: Tyre; showAge?: boolean }) {
-  return <TyreBadge compound={tyre?.compound} ageLaps={tyre?.age_laps} showAge={showAge} />
 }

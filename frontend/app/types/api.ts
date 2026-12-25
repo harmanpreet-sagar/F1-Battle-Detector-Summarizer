@@ -5,7 +5,7 @@
 export type DataConfidence = 'high' | 'medium' | 'low'
 export type BattleIntensity = 'HOT' | 'WATCH' | 'NONE'
 export type TrackStatus = 'green' | 'yellow' | 'red' | 'sc' | 'vsc'
-export type ConnectionStatus = 'live' | 'delayed' | 'reconnecting' | 'replay'
+export type ConnectionStatus = 'live' | 'delayed' | 'reconnecting'
 
 export interface Battle {
   battle_id: string
@@ -102,7 +102,7 @@ export interface DriverState {
   data_confidence: DataConfidence
 }
 
-export type DataMode = 'live' | 'replay' | 'mock'
+export type DataMode = 'live' | 'replay'
 
 export interface ReplayRace {
   session_key: number
@@ -128,21 +128,6 @@ export interface ReplayStatus {
   speed: number | null
   progress_pct: number | null
   next_race: ReplayRace | null
-}
-
-/** One cached race, from GET /api/replay/sessions. */
-export interface ReplaySession {
-  session_key: number
-  year?: number
-  round?: number
-  circuit?: string
-  meeting_name?: string
-  session_name?: string
-  date_start?: string
-  rows: number
-  bytes: number
-  schema_version: number
-  in_playlist: boolean
 }
 
 /** GET /api/state/latest */
