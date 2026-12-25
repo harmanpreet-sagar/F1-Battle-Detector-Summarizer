@@ -4,6 +4,7 @@ Tests for the OpenF1 API client.
 import httpx
 import pytest
 
+from app.config import config
 from app.openf1_client import MAX_RETRY_AFTER_S, OpenF1APIError, OpenF1Client
 from tests.fakes import no_wait
 
@@ -112,6 +113,20 @@ async def test_openf1_client_retry_logic(monkeypatch):
         await instance.get_latest_intervals(9999)
 
     assert len(attempts) == instance.max_retries
+
+
+@pytest.mark.asyncio
+async def test_zero_retries_still_tries_once(monkeypatch):
+    """OPENF1_MAX_RETRIES=0 must not read as "OpenF1 has no data"."""
+    monkeypatch.setattr(config, "OPENF1_MAX_RETRIES", 0)
+    instance = OpenF1Client(sleep=no_wait)
+
+    async def answer(url, params=None):
+        return httpx.Response(200, json=[{"session_key": 1}], request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(instance.client, "get", answer)
+
+    assert await instance.get_endpoint("sessions") == [{"session_key": 1}]
 
 
 @pytest.mark.asyncio

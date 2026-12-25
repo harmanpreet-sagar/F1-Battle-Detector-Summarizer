@@ -72,6 +72,8 @@ class ReplayMode(Mode):
 
     def health(self) -> Dict:
         body = super().health()
+        if health_manager.feed_stopped:
+            return body  # the broadcast may be what crashed, so do not ask it
         position = self.broadcast.locate(self._now())
         manifest = self.broadcast.replay(position.index).archive.manifest
         return {
@@ -159,11 +161,21 @@ class LiveMode(Mode):
 
 
 async def run_source(source: DataSource, pipeline: RacePipeline) -> None:
-    """Feed a source into a pipeline, detecting once per tick."""
+    """
+    Feed a source into a pipeline, detecting once per tick.
+
+    A crash is logged and reported here: nothing awaits this task until
+    shutdown, so an exception left to escape would go unseen until then.
+    """
     logger.info(f"Running {source.name} source into '{pipeline.name}' pipeline")
-    async for tick in source.ticks():
-        pipeline.ingest(tick)
-        pipeline.detect()
+    health_manager.feed_stopped = False
+    try:
+        async for tick in source.ticks():
+            pipeline.ingest(tick)
+            pipeline.detect()
+    except Exception:
+        logger.exception(f"The {source.name} source crashed; no more data will arrive")
+        health_manager.feed_stopped = True
 
 
 async def poll_session(sessions: SessionManager, pipeline: RacePipeline) -> None:

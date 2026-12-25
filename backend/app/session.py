@@ -3,6 +3,7 @@ from typing import Optional
 import logging
 
 from app.clock import utcnow
+from app.health import health_manager
 from app.models import SessionStatus
 from app.openf1_client import openf1_client
 
@@ -60,6 +61,7 @@ class SessionManager:
 
         except Exception as e:
             logger.error(f"Failed to update session: {e}", exc_info=True)
+            health_manager.record_error()
             return False
 
     def get_current_session(self) -> Optional[SessionStatus]:

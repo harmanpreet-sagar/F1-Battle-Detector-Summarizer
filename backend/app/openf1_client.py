@@ -43,7 +43,7 @@ class OpenF1Client:
     def __init__(self, sleep: Callable = asyncio.sleep):
         self.base_url = config.OPENF1_BASE_URL
         self.timeout = config.OPENF1_TIMEOUT_S
-        self.max_retries = config.OPENF1_MAX_RETRIES
+        self.max_retries = max(1, config.OPENF1_MAX_RETRIES)  # counts the first try
         self.retry_base_s = config.OPENF1_RETRY_BASE_S
         self._sleep = sleep
         # OpenF1 publishes no free-tier rate limit, so identify ourselves
@@ -104,8 +104,6 @@ class OpenF1Client:
                 delay = self._retry_delay(attempt)
 
             await self._sleep(delay)
-
-        return []  # only when OPENF1_MAX_RETRIES is 0
 
     def _retry_delay(self, attempt: int, response: Optional[httpx.Response] = None) -> float:
         """
