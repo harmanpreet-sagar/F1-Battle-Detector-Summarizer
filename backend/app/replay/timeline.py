@@ -89,8 +89,10 @@ def build_timeline(archive: SessionArchive) -> Timeline:
     ]
 
     start = _race_start(archive, laps, events)
-    events += track_status_events(archive.rows("race_control"), start, laps)
+    # The race ends with the last news of a car. Marshals go on showing and
+    # clearing flags for minutes after that, to an empty track.
     end = max(event.at for event in events)
+    events += track_status_events(archive.rows("race_control"), start, laps)
     events += _retirement_events(archive, running, laps, end)
     events.sort(key=attrgetter("sort_key"))
 
@@ -100,7 +102,7 @@ def build_timeline(archive: SessionArchive) -> Timeline:
         session_key=archive.session_key,
         start=start,
         end=end,
-        events=[event for event in events if event.at >= start],
+        events=[event for event in events if start <= event.at <= end],
         drivers={event.driver_number for event in running},
         carried=_carried_rows([event for event in events if event.at < start]),
     )
@@ -238,6 +240,15 @@ def _stint_events(
     return events
 
 
+def _chequered_flag(archive: SessionArchive) -> Optional[datetime]:
+    """When the race was flagged off, or None if the cache does not say."""
+    shown = (
+        parse_openf1_timestamp(row.get("date")) for row in archive.rows("race_control")
+        if row.get("flag") == "CHEQUERED"
+    )
+    return min((at for at in shown if at is not None), default=None)
+
+
 def _retirement_events(
     archive: SessionArchive,
     running: Sequence[RowEvent],
@@ -248,9 +259,11 @@ def _retirement_events(
     Drivers whose position and gap rows stop before the race does.
 
     Either of two signals is enough: `session_result` says the car did not
-    finish, or it has been silent for REPLAY_RETIREMENT_LAPS laps. A finisher's
-    rows run to the end, so its deadline falls past the end of the stream.
+    finish, or it has been silent for REPLAY_RETIREMENT_LAPS laps. Silence stops
+    counting at the chequered flag, since finishers park and go quiet too.
     """
+    flag = _chequered_flag(archive)
+    racing_until = min(flag, end) if flag else end
     typical_lap = median(event.lap_duration_s for event in laps) if laps else DEFAULT_LAP_S
     grace = timedelta(seconds=typical_lap * config.REPLAY_RETIREMENT_LAPS)
 
@@ -266,7 +279,7 @@ def _retirement_events(
     retirements = []
     for driver, seen_at in sorted(last_seen.items()):
         deadline = seen_at + grace
-        if driver in did_not_finish or deadline < end:
+        if driver in did_not_finish or deadline < racing_until:
             retirements.append(RetirementEvent(
                 at=min(deadline, end),
                 driver_number=driver,

@@ -29,6 +29,13 @@ def test_every_shipped_race_stores_the_summary_its_timeline_gives():
         assert manifest.playback == playback_summary(timeline), manifest.session_key
 
 
+def test_no_finisher_leaves_the_order_in_any_shipped_race():
+    store = SessionStore()
+    for key in store.session_keys():
+        retired = [e for e in build_timeline(store.load(key)).events if e.kind == "retirement"]
+        assert {e.reason for e in retired} <= {"classified DNF"}, key
+
+
 def test_a_summary_survives_the_manifest_round_trip():
     manifest = SessionStore().manifests()[0]
 
