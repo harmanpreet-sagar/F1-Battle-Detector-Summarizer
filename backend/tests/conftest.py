@@ -7,6 +7,11 @@ coroutine tests directly, so the suite is never silently skipped.
 """
 import asyncio
 import inspect
+import os
+
+# Before anything imports app.config: whatever a developer's backend/.env says,
+# the suite runs on cached races and off the network.
+os.environ.setdefault("DATA_MODE", "replay")
 
 try:
     import pytest_asyncio  # noqa: F401

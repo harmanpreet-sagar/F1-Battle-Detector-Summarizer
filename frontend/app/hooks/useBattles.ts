@@ -10,34 +10,29 @@ interface BattlesResponse {
   updated_at: string
 }
 
-export function useBattles(k: number = 5) {
+/** How stale the live feed is, by the wall clock. */
+function freshness(updatedAt: string | undefined): ConnectionStatus {
+  if (!updatedAt) return 'reconnecting'
+  const ageMs = Date.now() - new Date(updatedAt).getTime()
+  if (ageMs < 3000) return 'live'
+  if (ageMs < 10000) return 'delayed'
+  return 'reconnecting'
+}
+
+export function useBattles(k: number) {
   const { data, error, isLoading } = useSWR<BattlesResponse>(
     `/api/battles/top?k=${k}`,
     fetcher,
     {
-      refreshInterval: 2000, // Poll every 2 seconds
+      refreshInterval: 2000,
       dedupingInterval: 1000,
       revalidateOnFocus: false,
     }
   )
 
-  // Calculate data age and connection status
-  const dataAge = data?.updated_at
-    ? Date.now() - new Date(data.updated_at).getTime()
-    : null
-
-  const connectionStatus: ConnectionStatus =
-    dataAge === null
-      ? 'reconnecting'
-      : dataAge < 3000
-      ? 'live'
-      : dataAge < 10000
-      ? 'delayed'
-      : 'reconnecting'
-
   return {
     battles: data?.battles,
-    connectionStatus,
+    connectionStatus: freshness(data?.updated_at),
     isLoading,
     error,
   }

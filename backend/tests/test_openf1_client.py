@@ -1,12 +1,11 @@
 """
-Integration tests for OpenF1 API client.
+Tests for the OpenF1 API client.
 """
+import httpx
 import pytest
-from app.openf1_client import OpenF1Client, OpenF1APIError
 
-
-async def _no_wait(seconds):
-    """Backoff is real in the client; the tests don't need to sit through it."""
+from app.openf1_client import MAX_RETRY_AFTER_S, OpenF1APIError, OpenF1Client
+from tests.fakes import no_wait
 
 
 @pytest.fixture
@@ -16,11 +15,11 @@ def client(monkeypatch):
     instance.requests = []
     payloads = {}
 
-    async def fake_request(endpoint, params=None):
+    async def fake_get_endpoint(endpoint, params=None):
         instance.requests.append((endpoint, params))
         return payloads.get(endpoint, [])
 
-    monkeypatch.setattr(instance, "_request", fake_request)
+    monkeypatch.setattr(instance, "get_endpoint", fake_get_endpoint)
     instance.payloads = payloads
     return instance
 
@@ -28,7 +27,7 @@ def client(monkeypatch):
 @pytest.mark.asyncio
 async def test_intervals_hit_the_intervals_endpoint(client):
     """Gaps live on /intervals - /position does not carry them."""
-    await client.get_intervals(9999)
+    await client.get_latest_intervals(9999)
 
     assert client.requests == [("intervals", {"session_key": 9999})]
 
@@ -100,9 +99,7 @@ async def test_missing_data_handling(client):
 @pytest.mark.asyncio
 async def test_openf1_client_retry_logic(monkeypatch):
     """Test that client retries on failures."""
-    import httpx
-
-    instance = OpenF1Client(sleep=_no_wait)
+    instance = OpenF1Client(sleep=no_wait)
     attempts = []
 
     async def failing_get(url, params=None):
@@ -112,7 +109,7 @@ async def test_openf1_client_retry_logic(monkeypatch):
     monkeypatch.setattr(instance.client, "get", failing_get)
 
     with pytest.raises(OpenF1APIError):
-        await instance.get_intervals(9999)
+        await instance.get_latest_intervals(9999)
 
     assert len(attempts) == instance.max_retries
 
@@ -123,9 +120,7 @@ async def test_a_404_is_not_retried(monkeypatch):
     `starting_grid` genuinely 404s for some sessions. Asking twice more
     cannot change the answer; it just costs OpenF1 two more requests.
     """
-    import httpx
-
-    instance = OpenF1Client(sleep=_no_wait)
+    instance = OpenF1Client(sleep=no_wait)
     attempts = []
 
     async def not_found(url, params=None):
@@ -144,9 +139,7 @@ async def test_a_404_is_not_retried(monkeypatch):
 @pytest.mark.asyncio
 async def test_rate_limiting_is_retried(monkeypatch):
     """429 is a "not yet", which is what backoff is for."""
-    import httpx
-
-    instance = OpenF1Client(sleep=_no_wait)
+    instance = OpenF1Client(sleep=no_wait)
     attempts = []
 
     async def too_many(url, params=None):
@@ -164,9 +157,7 @@ async def test_rate_limiting_is_retried(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_server_error_is_retried(monkeypatch):
-    import httpx
-
-    instance = OpenF1Client(sleep=_no_wait)
+    instance = OpenF1Client(sleep=no_wait)
     attempts = []
 
     async def broken(url, params=None):
@@ -185,8 +176,6 @@ async def test_a_server_error_is_retried(monkeypatch):
 @pytest.mark.asyncio
 async def test_retries_back_off_instead_of_hammering(monkeypatch):
     """Retrying instantly turns one rate-limit response into three."""
-    import httpx
-
     waits = []
 
     async def record(seconds):
@@ -209,8 +198,6 @@ async def test_retries_back_off_instead_of_hammering(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_429_waits_as_long_as_it_is_told(monkeypatch):
-    import httpx
-
     waits = []
 
     async def record(seconds):
@@ -233,19 +220,15 @@ async def test_a_429_waits_as_long_as_it_is_told(monkeypatch):
 
 
 def test_an_absurd_retry_after_is_capped():
-    import httpx
-    from app.openf1_client import MAX_RETRY_AFTER_S
-
-    instance = OpenF1Client(sleep=_no_wait)
+    instance = OpenF1Client(sleep=no_wait)
     response = httpx.Response(429, headers={"Retry-After": "86400"})
 
     assert instance._retry_delay(0, response) == MAX_RETRY_AFTER_S
 
 
-
 def test_the_http_client_is_not_built_until_it_is_needed():
-    """Replay and mock never call OpenF1; they should not pay for a TLS context."""
-    instance = OpenF1Client(sleep=_no_wait)
+    """Replay never calls OpenF1; it should not pay for a TLS context."""
+    instance = OpenF1Client(sleep=no_wait)
 
     assert instance._client is None
     assert instance.client is instance.client  # built once, then reused

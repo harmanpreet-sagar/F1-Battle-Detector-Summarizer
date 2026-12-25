@@ -5,18 +5,15 @@ Fetch one race from OpenF1 and cache it on disk, once.
     python -m app.ingest --session-key 9693
     python -m app.ingest --year 2025 --round 14 --dry-run
 
-Historical OpenF1 data is free and unauthenticated, but it publishes no
-rate limit, so the strategy is simply to be polite and to fetch each race
-exactly once: requests are sequential with a pause between them, retries back
-off, and a re-run whose freshly fetched rows hash equal to what is stored
-writes nothing.
+Historical OpenF1 data is free but publishes no rate limit, so each race is
+fetched once and politely: requests are sequential with a pause between them,
+retries back off, and a re-run that fetches identical rows writes nothing.
 
-The run prints rows and compressed bytes per endpoint. Those numbers decide
-how many races can ship inside the serverless bundle (1.7), so they are the
-output of this step, not a debugging aid.
+The run prints rows and compressed bytes per endpoint, which decide how many
+races fit in the serverless bundle.
 """
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 import argparse
@@ -27,8 +24,9 @@ import sys
 from app.clock import utcnow
 from app.config import config
 from app.openf1_client import OpenF1APIError, openf1_client
-from app.replay.store import ENDPOINTS, Manifest, SessionStore
-from app.replay.timeline import playback_summary
+from app.replay.manifest import Manifest
+from app.replay.store import ENDPOINTS, SessionStore
+from app.replay.timeline import build_timeline, playback_summary
 from app.state import parse_openf1_timestamp
 
 logger = logging.getLogger(__name__)
@@ -50,6 +48,14 @@ class IngestResult:
         return self.manifest.session_key
 
 
+def _meeting_name(row: Dict) -> Optional[str]:
+    """
+    "Hungarian Grand Prix" rather than `meeting_official_name`, the sponsor's
+    "FORMULA 1 ... HUNGARIAN GRAND PRIX 2025", where there is a choice.
+    """
+    return row.get("meeting_name") or row.get("meeting_official_name")
+
+
 def _session_label(session: Dict) -> str:
     return (
         f"{session.get('year')} {session.get('circuit_short_name')} "
@@ -61,8 +67,7 @@ class RaceIngestor:
     """
     Resolves a race, fetches its endpoints and hands them to the store.
 
-    The client, store and clock are injected so the whole thing can be tested
-    without a network: `tests/test_ingest.py` drives it with a stub client.
+    The client, store and clock are injected so tests need no network.
     """
 
     def __init__(self, client=None, store: Optional[SessionStore] = None,
@@ -83,8 +88,8 @@ class RaceIngestor:
 
         OpenF1 carries no round number, so a round is defined here as the Nth
         race of that season by start date. That matches the championship's own
-        numbering for a normal calendar and, unlike counting meetings, is not
-        thrown off by pre-season testing, which has no race session.
+        numbering and, unlike counting meetings, is not thrown off by
+        pre-season testing.
         """
         if session_key is not None:
             sessions = await self._client.get_endpoint(
@@ -113,16 +118,11 @@ class RaceIngestor:
 
     async def resolve_meeting_name(self, session: Dict) -> Optional[str]:
         """
-        The Grand Prix's name, e.g. "Hungarian Grand Prix".
+        The Grand Prix's name, from `/meetings` when the session row lacks it.
 
-        `sessions` rows carry the circuit but not the meeting, so the name
-        comes from `/meetings`: one more request per race, made only when the
-        session row lacks it. The short `meeting_name` is preferred over
-        `meeting_official_name` ("FORMULA 1 ... HUNGARIAN GRAND PRIX 2025"),
-        which is the sponsor's title rather than something a header can show.
         A failure costs only the name: the race is replayable without it.
         """
-        name = session.get("meeting_name") or session.get("meeting_official_name")
+        name = _meeting_name(session)
         if name or session.get("meeting_key") is None:
             return name
         try:
@@ -132,9 +132,7 @@ class RaceIngestor:
         except OpenF1APIError as exc:
             logger.warning("Meeting name unavailable: %s", exc)
             return None
-        if not meetings:
-            return None
-        return meetings[0].get("meeting_name") or meetings[0].get("meeting_official_name")
+        return _meeting_name(meetings[0]) if meetings else None
 
     # -- the free-tier guard ---------------------------------------------
 
@@ -142,10 +140,9 @@ class RaceIngestor:
         """
         Refuse a session that may still be inside OpenF1's live window.
 
-        Live timing is a paid tier and the free archive only settles once the
-        session is over. Fetching too early either fails or caches a partial
-        race that looks complete, so the buffer is enforced rather than
-        suggested.
+        Live timing is a paid tier, and the free archive settles only some time
+        after the session. Fetching early can cache a partial race that looks
+        complete.
         """
         date_end = parse_openf1_timestamp(session.get("date_end"))
         if date_end is None:
@@ -172,9 +169,8 @@ class RaceIngestor:
         """
         Pull every endpoint for one session, sequentially and politely.
 
-        An optional endpoint that errors or is empty is recorded as absent:
-        `session_result` and `starting_grid` are recent OpenF1 additions and
-        are missing for older races, which is not a reason to lose the race.
+        An optional endpoint that errors or is empty is recorded as absent;
+        some are missing for older races.
         """
         fetched: Dict[str, List[Dict]] = {}
 
@@ -221,23 +217,15 @@ class RaceIngestor:
 
         existing = self._store.read_manifest(key)
         if existing is not None and not force:
-            # Cheap check first: a complete manifest means the race is already
-            # here, and confirming that by re-fetching every endpoint would
-            # defeat the point of fetching each race once.
+            # A complete manifest is enough: confirming it by re-fetching
+            # would defeat the point of fetching each race once.
             if all(name in existing.endpoints for name in ENDPOINTS):
                 logger.info(
                     "Already cached (%d rows, %.1f MB). Use --force to refetch.",
                     existing.total_rows, existing.total_bytes / 1e6,
                 )
-                if not existing.meeting_name and not dry_run:
-                    # Races cached before ingest looked the name up. Filling
-                    # it in is one request and rewrites only the manifest.
-                    existing.meeting_name = await self.resolve_meeting_name(session)
-                    if existing.meeting_name:
-                        self._store.write_manifest(existing)
-                        logger.info("Backfilled meeting name: %s", existing.meeting_name)
                 if not dry_run:
-                    existing, _ = refresh_playback(self._store, key)
+                    existing = await self._top_up(existing, session)
                 return IngestResult(manifest=existing, fetched=False)
             logger.info("Cache is incomplete; refetching.")
 
@@ -261,6 +249,16 @@ class RaceIngestor:
         manifest, _ = refresh_playback(self._store, key)
         return IngestResult(manifest=manifest, fetched=True)
 
+    async def _top_up(self, manifest: Manifest, session: Dict) -> Manifest:
+        """Fill in what a race cached by an older ingest lacks. Rows are untouched."""
+        if not manifest.meeting_name:
+            manifest.meeting_name = await self.resolve_meeting_name(session)
+            if manifest.meeting_name:
+                self._store.write_manifest(manifest)
+                logger.info("Backfilled meeting name: %s", manifest.meeting_name)
+        manifest, _ = refresh_playback(self._store, manifest.session_key)
+        return manifest
+
     def _manifest_for(self, session: Dict, year: Optional[int],
                       round_number: Optional[int]) -> Manifest:
         return Manifest(
@@ -268,7 +266,7 @@ class RaceIngestor:
             year=session.get("year") or year,
             round=round_number,
             circuit=session.get("circuit_short_name"),
-            meeting_name=session.get("meeting_name") or session.get("meeting_official_name"),
+            meeting_name=_meeting_name(session),
             session_name=session.get("session_name"),
             date_start=parse_openf1_timestamp(session.get("date_start")),
             date_end=parse_openf1_timestamp(session.get("date_end")),
@@ -284,7 +282,7 @@ def refresh_playback(store: SessionStore, session_key: int) -> Tuple[Manifest, b
     manifest, and only when the summary changed. True if it did.
     """
     archive = store.load(session_key)
-    summary = playback_summary(archive)
+    summary = playback_summary(build_timeline(archive))
     manifest = archive.manifest
     if manifest.playback == summary:
         return manifest, False
@@ -295,11 +293,10 @@ def refresh_playback(store: SessionStore, session_key: int) -> Tuple[Manifest, b
 
 def format_report(manifest: Manifest) -> str:
     """
-    The measurement asked for in 1.1: rows and compressed bytes per endpoint.
+    Rows and compressed bytes per endpoint.
 
-    Printed on every run, including a run that wrote nothing, because the
-    question it answers - how much of the bundle budget a race costs - is
-    asked long after the fetch.
+    Printed even by a run that wrote nothing: how much of the bundle a race
+    costs is asked long after the fetch.
     """
     lines = [
         "",
@@ -362,6 +359,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def print_cached(store: SessionStore) -> None:
+    """`--list`."""
     manifests = store.manifests()
     if not manifests:
         print(f"No cached races under {store.root}")
@@ -378,6 +376,14 @@ def print_cached(store: SessionStore) -> None:
     print(f"  {'total':>7}{'':<28}{total / 1e6:>6.1f} MB")
 
 
+def refresh_all_playback(store: SessionStore) -> None:
+    """`--refresh-playback`."""
+    for key in store.session_keys():
+        manifest, changed = refresh_playback(store, key)
+        state = "updated" if changed else "up to date"
+        print(f"  {key:>7}  {(manifest.circuit or '?'):<18}{state}")
+
+
 async def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(
@@ -392,10 +398,7 @@ async def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     if args.refresh_playback:
-        for key in store.session_keys():
-            manifest, changed = refresh_playback(store, key)
-            state = "updated" if changed else "up to date"
-            print(f"  {key:>7}  {(manifest.circuit or '?'):<18}{state}")
+        refresh_all_playback(store)
         return 0
 
     ingestor = RaceIngestor(store=store)
@@ -412,9 +415,8 @@ async def main(argv: Optional[List[str]] = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     except OpenF1APIError as exc:
-        # Reaching OpenF1 at all can fail: no network, or a TLS-intercepting
-        # proxy whose certificate the default bundle does not trust. Neither
-        # is a bug worth a traceback, and the second has a fix worth naming.
+        # No network, or a TLS-intercepting proxy whose certificate is not
+        # trusted. Neither deserves a traceback, and the second has a fix.
         print(f"error: could not reach OpenF1: {exc}", file=sys.stderr)
         if "CERTIFICATE_VERIFY_FAILED" in str(exc):
             print(

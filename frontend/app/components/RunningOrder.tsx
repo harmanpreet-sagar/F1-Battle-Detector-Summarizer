@@ -3,67 +3,22 @@
  * battle marked. The chaser's row carries the HOT/WATCH tag; both rows get the
  * edge so the pair reads as one bracket.
  *
- * Pairs inside a second of each other that are not a battle - the chaser is
- * neither closing nor quicker, so the score never reaches WATCH - get a quieter
- * mark of their own: a grey edge and an outlined CLOSE tag. Without it the
- * tower shows two cars half a second apart with nothing said about them, which
- * reads as a missed battle. This is display only, worked out from the gaps the
- * tower already has; it is not detected or stability-filtered, so it can blink
- * as a gap crosses the threshold.
+ * Pairs inside a second that did not score as a battle get a quieter grey edge
+ * and a CLOSE tag; with nothing said about them they read as missed battles.
  */
-import type { Battle, BattleIntensity, DriverState } from '../types/api'
+import type { Battle, DriverState } from '../types/api'
 import { formatInterval, teamColour } from '../lib/format'
+import { CLOSE_GAP_S, battleMarks, closePairs } from '../lib/running-order'
 import { IntensityTag } from './IntensityTag'
 import { TyreBadge } from './TyreBadge'
-
-/** Gap to the car ahead under which a pair is worth noting even when it isn't a battle. */
-export const CLOSE_GAP_S = 1.0
 
 const EDGE = { HOT: '#E10600', WATCH: '#F59E0B', CLOSE: '#6E6E80' } as const
 
 interface RunningOrderProps {
   drivers: DriverState[]
   battles: Battle[]
-  isLoading?: boolean
-  muted?: boolean
-}
-
-interface Mark {
-  intensity: BattleIntensity
-  chaser: boolean
-}
-
-function marksFor(battles: Battle[]): Map<number, Mark> {
-  const marks = new Map<number, Mark>()
-  for (const b of battles) {
-    // A car can be the chaser of one pair and the target of another; the
-    // chaser role carries the tag, so it wins.
-    marks.set(b.chaser_driver_number, { intensity: b.intensity, chaser: true })
-    if (!marks.get(b.ahead_driver_number)?.chaser) {
-      marks.set(b.ahead_driver_number, { intensity: b.intensity, chaser: false })
-    }
-  }
-  return marks
-}
-
-/**
- * Adjacent pairs under CLOSE_GAP_S that are not already a battle, as the
- * chasers' and the targets' driver numbers.
- */
-export function closePairs(sorted: DriverState[], battles: Battle[]): { chasers: Set<number>; targets: Set<number> } {
-  const battleIds = new Set(battles.map((b) => `${b.chaser_driver_number}_${b.ahead_driver_number}`))
-  const chasers = new Set<number>()
-  const targets = new Set<number>()
-  for (let i = 1; i < sorted.length; i++) {
-    const ahead = sorted[i - 1]
-    const chaser = sorted[i]
-    const gap = chaser.gap_to_ahead_s
-    if (gap === null || gap === undefined || gap <= 0 || gap >= CLOSE_GAP_S) continue
-    if (battleIds.has(`${chaser.driver_number}_${ahead.driver_number}`)) continue
-    chasers.add(chaser.driver_number)
-    targets.add(ahead.driver_number)
-  }
-  return { chasers, targets }
+  isLoading: boolean
+  muted: boolean
 }
 
 function CloseTag() {
@@ -77,11 +32,11 @@ function CloseTag() {
   )
 }
 
-export function RunningOrder({ drivers, battles, isLoading = false, muted = false }: RunningOrderProps) {
+export function RunningOrder({ drivers, battles, isLoading, muted }: RunningOrderProps) {
   const sorted = [...drivers].sort((a, b) => a.position - b.position)
   // Under SC/VSC/red the whole field bunches up, so nothing is marked.
-  const marks = muted ? new Map<number, Mark>() : marksFor(battles)
-  const close = muted ? { chasers: new Set<number>(), targets: new Set<number>() } : closePairs(sorted, battles)
+  const marks = battleMarks(muted ? [] : battles)
+  const close = closePairs(muted ? [] : sorted, battles)
 
   return (
     <section aria-label="Running order" className="overflow-hidden rounded-lg border border-ink-600 bg-ink-850">

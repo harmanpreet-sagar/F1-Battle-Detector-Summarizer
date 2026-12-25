@@ -1,33 +1,28 @@
 """
 One shared replay that every viewer watches, as a pure function of the wall.
 
-There is no process on Vercel that keeps a replay running between requests;
-the function is frozen the moment it responds. So the schedule is arithmetic
-instead of state:
+No process on Vercel keeps a replay running between requests, so the schedule
+is arithmetic instead of state:
 
     playlist_duration = sum(race playback durations)
     offset            = (wall_now - REPLAY_EPOCH) mod playlist_duration
     (race, race_time) = locate(offset)
 
-A request works out where the broadcast is, replays the preceding
-REPLAY_WINDOW_TICKS ticks of that race into a throwaway RacePipeline, and
-serves what falls out - the same trick app/demo.py plays for mock mode.
-Detection, the stability filter, closing rate and eviction run exactly as they
-do live, over a window rebuilt a millisecond ago. Every visitor sees the same
-moment of the same race, and a cold start is indistinguishable from a warm one.
-
-The container path (uvicorn, Docker) follows the same schedule through
-ReplaySource, but keeps one long-running pipeline instead of rebuilding.
+A request works out where the broadcast is, replays the last
+REPLAY_WINDOW_TICKS ticks of that race into a throwaway RacePipeline and serves
+what falls out. Every visitor sees the same moment of the same race, and a cold
+start is indistinguishable from a warm one. The container path follows the same
+schedule through ReplaySource, with one long-running pipeline.
 
 A race's playback duration is its race time divided by REPLAY_SPEED, except
-across stoppages: any stretch of the stream with no events for longer than
-REPLAY_QUIET_GAP_S (a red flag) plays back in REPLAY_QUIET_PLAYBACK_S wall
-seconds rather than as a frozen screen.
+that a stoppage (no events for longer than REPLAY_QUIET_GAP_S, i.e. a red flag)
+plays back in REPLAY_QUIET_PLAYBACK_S wall seconds.
 """
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional, Sequence, Union
+from itertools import accumulate
+from typing import Dict, List, Optional, Sequence, Tuple, Union
 import logging
 
 from app.clock import ReplayClock, ensure_utc
@@ -35,12 +30,17 @@ from app.config import config
 from app.models import SessionStatus
 from app.pipeline import RacePipeline
 from app.replay.engine import RaceReplay, play
-from app.replay.store import Manifest, PlaybackSummary, SessionArchive, SessionStore
+from app.replay.manifest import Manifest, PlaybackSummary
+from app.replay.store import SessionArchive, SessionStore
 from app.replay.timeline import playback_summary
 from app.state import parse_openf1_timestamp
 
 logger = logging.getLogger(__name__)
 
+
+# --------------------------------------------------------------------------
+# One race's place in the playlist
+# --------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class Segment:
@@ -60,44 +60,41 @@ class Segment:
 
 
 def playback_segments(
-    race: Union[RaceReplay, PlaybackSummary], speed: float, quiet_playback_s: float
+    summary: PlaybackSummary, speed: float, quiet_playback_s: float
 ) -> List[Segment]:
     """Wall-to-race mapping for one race, with stoppages compressed."""
-    summary = race if isinstance(race, PlaybackSummary) else playback_summary(race.archive, race.timeline)
-    start = summary.start
-    race_total = (summary.end - summary.start).total_seconds()
-
     segments: List[Segment] = []
     wall = race = 0.0
 
-    def run_to(race_end: float, quiet: bool, wall_length: float) -> None:
+    def run_to(race_end: float, wall_length: float, quiet: bool = False) -> None:
         nonlocal wall, race
         segments.append(Segment(wall, wall + wall_length, race, race_end, quiet))
         wall += wall_length
         race = race_end
 
     for quiet_start, quiet_end in summary.quiet_periods:
-        a = (quiet_start - start).total_seconds()
-        b = (quiet_end - start).total_seconds()
+        stops = (quiet_start - summary.start).total_seconds()
+        resumes = (quiet_end - summary.start).total_seconds()
         # Only worth compressing if it would otherwise take longer.
-        if (b - a) / speed <= quiet_playback_s:
+        if (resumes - stops) / speed <= quiet_playback_s:
             continue
-        if a > race:
-            run_to(a, False, (a - race) / speed)
-        run_to(b, True, quiet_playback_s)
+        if stops > race:
+            run_to(stops, (stops - race) / speed)
+        run_to(resumes, quiet_playback_s, quiet=True)
 
+    race_total = (summary.end - summary.start).total_seconds()
     if race_total > race or not segments:
-        run_to(race_total, False, (race_total - race) / speed)
+        run_to(race_total, (race_total - race) / speed)
     return segments
 
 
 class _Slot:
     """
-    One race's place in the playlist.
+    One race in the playlist.
 
-    The schedule needs only the race's playback summary. Given an archive
-    whose manifest stores one, the race is built the first time the broadcast
-    reaches it, so a cold instance pays for the race on air, not the playlist.
+    Given an archive, the schedule comes from the summary in its manifest and
+    the race is indexed the first time the broadcast reaches it, so a cold
+    instance pays for the race on air, not for the playlist.
     """
 
     def __init__(
@@ -106,26 +103,23 @@ class _Slot:
         speed: float,
         quiet_playback_s: float,
     ):
+        self._replay: Optional[RaceReplay] = None
         if isinstance(race, RaceReplay):
-            self._replay: Optional[RaceReplay] = race
+            self._replay = race
             self.archive = race.archive
-            summary = playback_summary(race.archive, race.timeline)
+            summary = playback_summary(race.timeline)
         else:
-            self._replay = None
             self.archive = race
             summary = race.manifest.playback
-        self.segments = playback_segments(summary, speed, quiet_playback_s)
-        self._wall_ends = [segment.wall_end for segment in self.segments]
-        self.wall_duration = self.segments[-1].wall_end
+        self._segments = playback_segments(summary, speed, quiet_playback_s)
+        self._wall_ends = [segment.wall_end for segment in self._segments]
+        self.wall_duration = self._wall_ends[-1]
 
-    def locate(self, wall_s: float):
-        index = min(bisect_right(self._wall_ends, wall_s), len(self.segments) - 1)
-        segment = self.segments[index]
+    def locate(self, wall_s: float) -> Tuple[float, bool]:
+        """Race seconds at `wall_s` into playback, and whether that is a stoppage."""
+        index = min(bisect_right(self._wall_ends, wall_s), len(self._segments) - 1)
+        segment = self._segments[index]
         return segment.race_at(wall_s), segment.quiet
-
-    @property
-    def session_key(self) -> int:
-        return self.archive.session_key
 
     @property
     def loaded(self) -> bool:
@@ -137,6 +131,10 @@ class _Slot:
             self._replay = RaceReplay(self.archive)
         return self._replay
 
+
+# --------------------------------------------------------------------------
+# The broadcast
+# --------------------------------------------------------------------------
 
 @dataclass(frozen=True)
 class BroadcastPosition:
@@ -150,7 +148,7 @@ class BroadcastPosition:
     stoppage: bool          # inside a compressed quiet period
 
     @property
-    def run(self):
+    def run(self) -> Tuple[int, int]:
         """Identifies one playing of one race; it changes when a race starts over."""
         return (self.cycle, self.index)
 
@@ -164,7 +162,6 @@ class Broadcast:
         speed: Optional[float] = None,
         epoch: Optional[datetime] = None,
         quiet_playback_s: Optional[float] = None,
-        window_ticks: Optional[int] = None,
     ):
         if not races:
             raise ValueError("a broadcast needs at least one cached race")
@@ -172,41 +169,32 @@ class Broadcast:
         if self.speed <= 0:
             raise ValueError(f"REPLAY_SPEED must be positive, not {self.speed}")
         self.epoch = ensure_utc(epoch or parse_openf1_timestamp(config.REPLAY_EPOCH))
-        self.window_ticks = window_ticks or config.REPLAY_WINDOW_TICKS
         quiet = config.REPLAY_QUIET_PLAYBACK_S if quiet_playback_s is None else quiet_playback_s
 
         self.slots = [_Slot(race, self.speed, quiet) for race in races]
-        self._slot_ends: List[float] = []
-        total = 0.0
-        for slot in self.slots:
-            total += slot.wall_duration
-            self._slot_ends.append(total)
-        self.duration_s = total
+        self._slot_ends = list(accumulate(slot.wall_duration for slot in self.slots))
+        self.duration_s = self._slot_ends[-1]
 
     @classmethod
     def from_store(
         cls,
         store: Optional[SessionStore] = None,
         playlist: Optional[Sequence[int]] = None,
-        **kwargs,
     ) -> "Broadcast":
-        """The configured playlist, read from the cache."""
+        """The configured playlist (every cached race, if empty), read from the cache."""
         store = store or SessionStore()
-        keys = list(playlist if playlist is not None else config.REPLAY_PLAYLIST) or store.session_keys()
+        keys = list(config.REPLAY_PLAYLIST if playlist is None else playlist) or store.session_keys()
         if not keys:
             raise FileNotFoundError(
                 f"no cached races under {store.root}; "
                 "run `python -m app.ingest --year 2025 --round 14` first"
             )
-        races = [_schedulable(store.load(key)) for key in keys]
-        broadcast = cls(races, **kwargs)
+        broadcast = cls([_schedulable(store.load(key)) for key in keys])
         logger.info(
             "Replay broadcast: %d race(s) %s at %gx, %.0f minutes a loop",
-            len(races), keys, broadcast.speed, broadcast.duration_s / 60,
+            len(keys), keys, broadcast.speed, broadcast.duration_s / 60,
         )
         return broadcast
-
-    # -- where are we ---------------------------------------------------
 
     def locate(self, now: datetime) -> BroadcastPosition:
         elapsed = (ensure_utc(now) - self.epoch).total_seconds()
@@ -214,8 +202,7 @@ class Broadcast:
 
         index = min(bisect_right(self._slot_ends, offset), len(self.slots) - 1)
         slot = self.slots[index]
-        slot_start = self._slot_ends[index] - slot.wall_duration
-        within = offset - slot_start
+        within = offset - (self._slot_ends[index] - slot.wall_duration)
 
         race_s, stoppage = slot.locate(within)
         replay = slot.replay
@@ -234,37 +221,29 @@ class Broadcast:
         return self.slots[index].replay
 
     def next_race(self, position: BroadcastPosition) -> Manifest:
-        """The next race's manifest. Naming it must not build it."""
+        """The next race's manifest. Naming it must not index it."""
         return self.slots[(position.index + 1) % len(self.slots)].archive.manifest
-
-    # -- the stateless rebuild (1.4) --------------------------------------
 
     def build_pipeline(self, now: datetime) -> RacePipeline:
         """
         A pipeline holding the broadcast as of `now`, built from scratch.
 
-        Two stretches of ticks. The last `window_ticks` are detected, which is
-        what builds the battle tracker's memory: the stability filter needs a
-        few distinct gap samples, and anything older than BATTLE_EVICTION_S
-        has been evicted from a long-running tracker anyway. Before them,
-        HISTORY_MAX_LEN ticks are ingested without detection, so that every
-        detection in the window sees exactly the driver history a long-running
-        pipeline would. Skip that warm-up and early detections run on short
-        histories; pace delta reads the whole history, so they score pairs
-        differently, and the tracker keeps battles a continuous run had
-        already dropped.
+        The last REPLAY_WINDOW_TICKS ticks are detected, which rebuilds the
+        battle tracker's memory. Before them, HISTORY_MAX_LEN ticks are only
+        ingested, so that even the window's first detection sees the full
+        driver history a long-running pipeline would; pace delta reads all of
+        it, and scores differently on a short one.
 
-        What can still differ is the tracker's memory from before the window:
-        `duration_updates` counts distinct gap samples inside it rather than
-        since the battle began.
+        One difference from a continuous run remains: `duration_updates`
+        counts gap samples inside the window, not since the battle began.
         """
         position = self.locate(now)
         replay = self.replay(position.index)
-        first = max(0, position.tick - self.window_ticks + 1)
-        warm = max(0, first - config.HISTORY_MAX_LEN)
+        detect_from = max(0, position.tick - config.REPLAY_WINDOW_TICKS + 1)
+        first = max(0, detect_from - config.HISTORY_MAX_LEN)
 
-        pipeline = RacePipeline(clock=ReplayClock(replay.tick_time(warm)), name="replay")
-        return play(pipeline, replay, warm, position.tick, detect_from=first)
+        pipeline = RacePipeline(clock=ReplayClock(replay.tick_time(first)), name="replay")
+        return play(pipeline, replay, first, position.tick, detect_from=detect_from)
 
     def session_at(self, now: datetime) -> SessionStatus:
         """The session the broadcast is showing, with its real lap count."""
@@ -286,7 +265,6 @@ class Broadcast:
             gmt_offset=manifest.gmt_offset,
             updated_at=position.race_time,
         )
-
 
     def status_at(self, now: datetime) -> Dict:
         """What GET /api/replay/status reports: where the broadcast is."""
@@ -320,8 +298,8 @@ def race_summary(manifest: Manifest) -> Dict:
 
 def _schedulable(archive: SessionArchive) -> Union[RaceReplay, SessionArchive]:
     """
-    The archive itself when its manifest says where the race starts, ends and
-    stops under the current settings; otherwise the race, built now to find out.
+    The archive itself when its manifest's playback summary fits the current
+    settings; otherwise the race, indexed now to find out.
     """
     summary = archive.manifest.playback
     if summary and summary.applies(config.REPLAY_QUIET_GAP_S, config.REPLAY_RETIREMENT_LAPS):
@@ -338,13 +316,7 @@ _broadcast: Optional[Broadcast] = None
 
 
 def get_broadcast() -> Broadcast:
-    """
-    The configured broadcast, built once per process.
-
-    Building reads every manifest; each race is indexed (~300 ms) the first
-    time the broadcast reaches it and then kept, so a warm serverless instance
-    repeats neither per request.
-    """
+    """The configured broadcast, built once per process so warm requests reuse it."""
     global _broadcast
     if _broadcast is None:
         _broadcast = Broadcast.from_store()

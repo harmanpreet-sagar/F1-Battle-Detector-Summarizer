@@ -4,20 +4,12 @@ Tests for the on-disk race cache.
 Everything here runs against a temp directory holding the synthetic race from
 `race_rows.py`. Nothing reaches the network.
 """
-import gzip
 import json
 
 import pytest
 
-from app.replay.store import (
-    ENDPOINTS,
-    SCHEMA_VERSION,
-    EndpointRecord,
-    Manifest,
-    SessionStore,
-    content_hash,
-    write_rows,
-)
+from app.replay.manifest import SCHEMA_VERSION, EndpointRecord, Manifest, content_hash
+from app.replay.store import ENDPOINTS, SessionStore, write_rows
 from tests import race_rows
 from tests.race_rows import SESSION_KEY
 

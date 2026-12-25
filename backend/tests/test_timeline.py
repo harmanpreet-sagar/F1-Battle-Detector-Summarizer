@@ -2,15 +2,15 @@
 Tests for the timeline builder.
 
 The synthetic race in `race_rows.py` stands in for a real one. Each edge case
-the plan lists - null lap durations, null start dates, "+1 LAP" gaps, pre-race
-rows, red-flag silence, retirements - gets its own test, because every one of
+the plan lists - null lap durations, null start dates, pre-race rows, red-flag silence, retirements - gets its own test, because every one of
 them is a way for a replay to look plausible while being wrong.
 """
 from datetime import timedelta
 
 import pytest
 
-from app.replay.timeline import build_timeline, track_status_from
+from app.replay.timeline import build_timeline
+from app.replay.track_status import track_status_from
 from tests import race_rows
 from tests.race_rows import DRIVERS, LAP_S, LAPS, RACE_START, SESSION_START, at
 
@@ -106,18 +106,19 @@ def test_the_end_is_the_last_event(tmp_path):
     assert timeline.duration.total_seconds() == pytest.approx(LAPS * LAP_S, abs=5)
 
 
-def test_between_and_until_slice_the_stream(tmp_path):
+def test_events_until_slices_the_stream(tmp_path):
     timeline = timeline_of(tmp_path)
-    moment = at(100)
 
-    window = timeline.between(at(90), moment)
+    earlier = timeline.events_until(at(90))
+    window = timeline.events_until(at(100), skip=len(earlier))
 
-    assert all(at(90) < event.at <= moment for event in window)
-    assert window == [e for e in timeline.until(moment) if e.at > at(90)]
+    assert earlier == [e for e in timeline.events if e.at <= at(90)]
+    assert window == [e for e in timeline.events if at(90) < e.at <= at(100)]
+    assert window
 
 
 # --------------------------------------------------------------------------
-# Laps (fixes B6)
+# Laps
 # --------------------------------------------------------------------------
 
 def test_a_lap_is_known_when_it_finishes_not_when_it_starts(tmp_path):
@@ -131,7 +132,7 @@ def test_a_lap_is_known_when_it_finishes_not_when_it_starts(tmp_path):
 
 
 def test_the_raw_lap_row_rides_along(tmp_path):
-    """The pipeline is fed OpenF1 rows, not our parsed shapes. See 1.3."""
+    """The pipeline is fed OpenF1 rows, not our parsed shapes."""
     timeline = timeline_of(tmp_path)
 
     lap = kinds(timeline, "lap")[0]
@@ -204,31 +205,6 @@ def test_an_unfinished_lap_does_not_anchor_the_next_one(tmp_path):
 # Gaps
 # --------------------------------------------------------------------------
 
-def test_a_lapped_cars_gap_string_becomes_no_gap(tmp_path):
-    """
-    "+1 LAP" is not a gap in seconds. Reading it as one would put a lapped
-    car in a battle with the car it is a lap behind.
-    """
-    intervals = race_rows.interval_rows()
-    intervals[2] = dict(intervals[2], interval="+1 LAP", gap_to_leader="+1 LAP")
-
-    timeline = timeline_of(tmp_path, race_rows.endpoints(intervals=intervals))
-
-    lapped = next(e for e in kinds(timeline, "interval")
-                  if e.row["interval"] == "+1 LAP")
-    assert lapped.interval_s is None
-    assert lapped.gap_to_leader_s is None
-
-
-def test_the_leaders_null_interval_stays_null(tmp_path):
-    timeline = timeline_of(tmp_path)
-
-    leader = next(e for e in kinds(timeline, "interval") if e.driver_number == DRIVERS[0])
-
-    assert leader.interval_s is None
-    assert leader.gap_to_leader_s == 0
-
-
 def test_a_gap_row_with_no_timestamp_is_dropped(tmp_path):
     intervals = race_rows.interval_rows()
     intervals[0] = dict(intervals[0], date=None)
@@ -239,7 +215,7 @@ def test_a_gap_row_with_no_timestamp_is_dropped(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# Track status (fixes B4)
+# Track status
 # --------------------------------------------------------------------------
 
 @pytest.mark.parametrize("row,expected", [
@@ -289,7 +265,6 @@ def test_the_stream_opens_with_an_explicit_status(tmp_path):
     assert first.kind == "track_status"
     assert first.at == timeline.start
     assert first.status == "green"
-    assert timeline.initial_track_status == "green"
 
 
 def test_a_safety_car_and_its_restart_are_both_recorded(tmp_path):
@@ -312,7 +287,7 @@ def test_a_safety_car_and_its_restart_are_both_recorded(tmp_path):
 def test_a_sector_yellow_cannot_end_a_safety_car(tmp_path):
     """
     An SC period is full of sector yellows. Letting one downgrade the status
-    would restart battle detection mid-neutralisation, which is B4 in reverse.
+    would restart battle detection mid-neutralisation.
     """
     timeline = timeline_of(tmp_path)
 
@@ -335,7 +310,6 @@ def test_a_race_starting_under_a_safety_car_knows_it(tmp_path):
 
     timeline = timeline_of(tmp_path, race_rows.endpoints(race_control=control))
 
-    assert timeline.initial_track_status == "sc"
     assert timeline.events[0].status == "sc"
 
 
@@ -372,7 +346,7 @@ def test_a_standing_start_after_a_safety_car_formation_lap_is_green(tmp_path):
 
     timeline = timeline_of(tmp_path, race_rows.endpoints(race_control=control))
 
-    assert timeline.initial_track_status == "green"
+    assert [e.status for e in kinds(timeline, "track_status")] == ["green"]
 
 
 def test_the_pit_exit_opening_does_not_end_a_safety_car(tmp_path):
@@ -426,16 +400,16 @@ def test_repeated_messages_do_not_repeat_the_status(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# Stints and pit stops (fixes B5)
+# Stints and pit stops
 # --------------------------------------------------------------------------
 
 def test_a_stint_starts_when_its_first_lap_begins(tmp_path):
     timeline = timeline_of(tmp_path)
 
     new_tyres = next(e for e in kinds(timeline, "stint")
-                     if e.driver_number == 44 and e.lap_start == 3)
+                     if e.driver_number == 44 and e.row["lap_start"] == 3)
 
-    assert new_tyres.compound == "HARD"
+    assert new_tyres.row["compound"] == "HARD"
     # Lap 3 begins where lap 2 ended.
     assert new_tyres.at == RACE_START + timedelta(seconds=2 * LAP_S)
 
@@ -445,9 +419,9 @@ def test_an_opening_stint_is_known_from_its_first_completed_lap(tmp_path):
     timeline = timeline_of(tmp_path)
 
     opening = next(e for e in kinds(timeline, "stint")
-                   if e.driver_number == 1 and e.lap_start == 1)
+                   if e.driver_number == 1 and e.row["lap_start"] == 1)
 
-    assert opening.compound == "MEDIUM"
+    assert opening.row["compound"] == "MEDIUM"
     assert opening.at == RACE_START + timedelta(seconds=LAP_S)
 
 
@@ -458,7 +432,7 @@ def test_a_stint_whose_laps_never_completed_is_dropped(tmp_path):
 
     timeline = timeline_of(tmp_path, race_rows.endpoints(stints=stints))
 
-    assert 40 not in {e.lap_start for e in kinds(timeline, "stint")}
+    assert 40 not in {e.row["lap_start"] for e in kinds(timeline, "stint")}
 
 
 def test_a_pit_stop_lands_at_its_own_timestamp(tmp_path):
@@ -467,8 +441,8 @@ def test_a_pit_stop_lands_at_its_own_timestamp(tmp_path):
     stop, = kinds(timeline, "pit")
 
     assert stop.driver_number == 44
-    assert stop.lap_number == 2
-    assert stop.pit_duration_s == 22.5
+    assert stop.at == at(2 * LAP_S - 5)
+    assert stop.row["lap_number"] == 2
 
 
 # --------------------------------------------------------------------------
@@ -484,7 +458,7 @@ def test_a_normal_race_has_no_quiet_periods(tmp_path):
 def test_a_stoppage_shows_up_as_a_quiet_period(tmp_path):
     """
     A red flag empties the feed. Replaying that at race speed is a frozen
-    screen, so 1.3 compresses it - which needs it found first.
+    screen, so the broadcast compresses it - which needs it found first.
     """
     stoppage_starts, stoppage_ends = 120.0, 900.0
     rows = race_rows.endpoints(
@@ -622,7 +596,7 @@ def test_a_sector_clear_cannot_end_a_safety_car(tmp_path):
     Race control clears the incident while the safety car is still
     circulating: "CLEAR IN TRACK SECTOR 3" arrives mid-SC. Reading that as a
     green restarts battle detection with the field bunched up behind the
-    safety car, which is exactly the wave of fake battles B4 is about.
+    safety car, which is exactly the wave of fake battles to avoid.
     """
     control = [
         {"date": race_rows.iso(at(-30)), "category": "Flag", "flag": "GREEN",

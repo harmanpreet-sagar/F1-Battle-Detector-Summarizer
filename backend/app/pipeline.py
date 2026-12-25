@@ -1,19 +1,14 @@
 """
 The pipeline that turns one poll of race data into detected battles.
 
-This is the seam that makes replay possible (B3). Detection used to live in
-main.py's poll loops, reading module-level `state_manager` and
-`battle_detector` singletons. That meant a replay, a batch analysis and the
-live API could never run side by side: they would share one set of driver
-states and one battle tracker, and the last writer would win.
-
-A RacePipeline owns its own state and detector, and reads time from its own
-clock. Two of them can run in the same process without touching each other.
+A RacePipeline owns its own driver state, detector and clock, so a replay, a
+batch analysis and the live API can run in one process without touching each
+other.
 """
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, FrozenSet, List, Optional
-import logging
 
 from app.battle import BattleDetector
 from app.clock import Clock
@@ -26,25 +21,17 @@ logger = logging.getLogger(__name__)
 @dataclass
 class TickData:
     """
-    Exactly what one poll of the live API returns, as a plain value.
+    One poll's worth of OpenF1 rows, whether polled live or read from a cache.
 
-    A replay source builds the same object from cached rows, which is what lets
-    the pipeline be unable to tell the two apart.
-
-    `states` is the exception: the mock generator produces finished DriverState
-    objects rather than OpenF1 rows, so it fills that field instead of
-    positions/intervals. When it is set the raw rows are ignored.
-
-    `reset` and `retired` are replay's: a replay source knows when a new race
-    begins and when a car has gone to the garage, both of which live polling
-    learns elsewhere (the session poll) or not at all.
+    `reset`, `retired`, `stints` and `pit_stops` are filled in by replay only:
+    live polling learns of a new race from the session poll, and does not fetch
+    the rest.
     """
     positions: List[Dict] = field(default_factory=list)
     intervals: List[Dict] = field(default_factory=list)
     drivers_info: Dict[int, Dict] = field(default_factory=dict)
     laps: Dict[int, List[Dict]] = field(default_factory=dict)
     track_status: Optional[str] = None
-    states: Optional[List[DriverState]] = None
     # Drop everything accumulated so far before folding this tick in: it is
     # the first tick of a new race, or of the same race starting over.
     reset: bool = False
@@ -52,8 +39,7 @@ class TickData:
     # in the running order for the rest of the race, inventing battles
     # against a car that is in the garage.
     retired: FrozenSet[int] = frozenset()
-    # Replay's too, from /stints and /pit, which live polling does not fetch:
-    # each driver's current stint row and pit stops so far.
+    # Each driver's current /stints row, and their pit stops so far from /pit.
     stints: Dict[int, Dict] = field(default_factory=dict)
     pit_stops: Dict[int, int] = field(default_factory=dict)
     # The championship year, which decides the rules the wording describes:
@@ -62,13 +48,7 @@ class TickData:
 
 
 class RacePipeline:
-    """
-    StateManager + BattleDetector for one race, driven by one clock.
-
-    Named rather than global: main.py keeps a registry ("live", "replay") and
-    endpoints read whichever is active, so adding a mode does not touch a
-    single request handler.
-    """
+    """StateManager + BattleDetector for one race, driven by one clock."""
 
     def __init__(self, clock: Clock, name: str = "pipeline"):
         self.name = name
@@ -91,11 +71,6 @@ class RacePipeline:
         for driver_number in tick.retired:
             self.state.drop_driver(driver_number)
 
-        if tick.states is not None:
-            for state in tick.states:
-                self.state.update_driver_state(state)
-            return
-
         if tick.positions:
             self.state.update_from_openf1_positions(
                 tick.positions,
@@ -111,9 +86,7 @@ class RacePipeline:
         """
         Run detection over current state and cache the result.
 
-        Called once per ingest, not once per HTTP request: the stability filter
-        and the eviction clock only mean anything if they advance with incoming
-        data rather than with client traffic.
+        Call it once per ingest, not once per HTTP request (see BattleDetector).
         """
         driver_states = self.state.get_all_current_states()
         if not driver_states:
@@ -141,9 +114,8 @@ class RacePipeline:
         """
         Drop everything accumulated for the previous session.
 
-        Driver states, gap history and battle IDs are all scoped to one
-        session. Carried across a session change they produce battles between
-        drivers whose gaps were measured in a different race.
+        Carried across a session change, it would produce battles from gaps
+        measured in a different race.
         """
         self.state.clear()
         self.detector.reset()
@@ -165,9 +137,6 @@ class RacePipeline:
     @property
     def track_status(self) -> Optional[str]:
         return self._track_status
-
-    def history(self, driver_number: int) -> List[DriverState]:
-        return self.state.get_history(driver_number)
 
     def driver_info(self, driver_number: int) -> Optional[Dict]:
         return self.state.get_driver_info(driver_number)

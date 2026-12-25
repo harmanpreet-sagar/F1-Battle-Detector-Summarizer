@@ -1,19 +1,15 @@
 """
 Time injection.
 
-Every part of the pipeline that needs to know "what time is it" asks a Clock
-instead of calling datetime.now(). That indirection is what makes replay
-possible: under replay the answer is race time, which may be a year in the past
-and may advance far faster or slower than the wall.
+The pipeline asks a Clock what time it is instead of calling datetime.now().
+Under replay the answer is race time, which may be a year in the past and run
+faster than the wall.
 
 Two rules hold everywhere downstream of this module:
 
-1. Nothing in the pipeline calls datetime.now(). Wall time is only ever read
-   here and in health.py, which reports on the server rather than on the race.
-2. Every datetime is timezone-aware UTC. OpenF1 timestamps carry an offset and
-   race time is UTC; a naive datetime mixed with either raises TypeError at the
-   first subtraction, which under replay would surface as a crash mid-session
-   rather than at import.
+1. Wall time is only read through `utcnow()`.
+2. Every datetime is timezone-aware UTC. Subtracting a naive one raises
+   TypeError, and under replay that would be a crash mid-race.
 """
 from datetime import datetime, timedelta, timezone
 from typing import Protocol, runtime_checkable
@@ -28,11 +24,8 @@ def ensure_utc(value: datetime) -> datetime:
     """
     Coerce a datetime to timezone-aware UTC.
 
-    A naive value is assumed to already be UTC rather than local: every naive
-    datetime reaching this system comes from an OpenF1 timestamp that omitted
-    its offset, and those are UTC. Guessing local instead would shift race time
-    by the host's offset, which is exactly the class of bug this module exists
-    to remove.
+    A naive value is taken as UTC, not local: the only ones reaching this
+    system are OpenF1 timestamps that omitted their offset, and those are UTC.
     """
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
@@ -58,10 +51,9 @@ class ReplayClock:
     """
     Race time, moved explicitly by whoever is driving the replay.
 
-    The clock does not advance on its own. A replay source sets it to the race
-    time of the tick it is about to hand over, so detection, eviction and
-    confidence scoring all see the same instant the data came from - at 10x
-    speed or in a batch run that processes a whole race in seconds.
+    A replay source sets it to the race time of the tick it is about to hand
+    over, so detection, eviction and confidence scoring all see the instant the
+    data came from, however fast the race is being played.
     """
 
     def __init__(self, start: datetime):
@@ -71,7 +63,7 @@ class ReplayClock:
         return self._now
 
     def set(self, value: datetime) -> None:
-        """Jump to an absolute race time (used by seek)."""
+        """Jump to an absolute race time."""
         self._now = ensure_utc(value)
 
     def advance(self, delta: timedelta) -> None:

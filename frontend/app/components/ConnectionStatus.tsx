@@ -8,8 +8,6 @@ const CONFIG: Record<Status, { className: string; dot: string; text: string }> =
   live: { className: 'bg-green-700', dot: 'bg-green-300', text: 'Live' },
   delayed: { className: 'bg-yellow-600 text-ink-950', dot: 'bg-ink-950', text: 'Delayed' },
   reconnecting: { className: 'bg-red-700', dot: 'bg-red-200', text: 'Reconnecting' },
-  // Never imply a replay is live.
-  replay: { className: 'bg-ink-600', dot: 'bg-mute', text: 'Replay · Recorded race' },
 }
 
 export function ConnectionStatus({ status }: { status: Status }) {

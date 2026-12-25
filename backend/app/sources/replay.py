@@ -1,20 +1,15 @@
 """
-A cached race, played back on the broadcast schedule, as a DataSource.
+A cached race, played back on the broadcast schedule.
 
-This is the container path (uvicorn, Docker): one long-running pipeline that
-accumulates state as it would live. It follows the same wall-clock schedule as
-the stateless path (app/replay/broadcast.py), so a container and a Vercel
-function started at different times still show the same moment of the same
-race.
+This feeds the one long-running pipeline of a container. It follows the same
+wall-clock schedule as the stateless path (app/replay/broadcast.py), so both
+show the same moment of the same race.
 
-Each pass of the loop asks the broadcast where it should be, hands over every
-tick between where it is and there, and sleeps one tick's worth of wall time
-(`tick_s / REPLAY_SPEED`). In steady state that is one tick per pass. On
-startup, or when a new race begins, it is a seek: the pipeline is reset and
-the race is run in fast mode from lights out to the current instant, which for
-a full race is a couple of seconds of work. Across a compressed stoppage it is
-several ticks per pass, which is exactly what fast-forwarding through one
-means.
+Each pass asks the broadcast where it should be, hands over every tick up to
+there, and sleeps one tick's worth of wall time. That is one tick per pass in
+steady state and several across a compressed stoppage. On startup or a new race
+it is a seek: the pipeline is reset and the race run from lights out to now,
+a couple of seconds of work for a full race.
 """
 from typing import AsyncIterator, Callable, Optional
 import asyncio

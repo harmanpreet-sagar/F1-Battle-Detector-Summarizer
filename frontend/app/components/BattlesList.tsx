@@ -6,12 +6,13 @@ import { BattleCard } from './BattleCard'
 
 interface BattlesListProps {
   battles: Battle[]
-  muted?: boolean
-  /** How many compact cards to show under the featured one. */
-  maxCompact?: number
+  muted: boolean
 }
 
-export function BattlesList({ battles, muted = false, maxCompact = 4 }: BattlesListProps) {
+/** How many compact cards to show under the featured one. */
+const MAX_COMPACT = 4
+
+export function BattlesList({ battles, muted }: BattlesListProps) {
   if (battles.length === 0) {
     return (
       <div className="rounded-[10px] border border-dashed border-ink-500 py-12 text-center text-mute">
@@ -27,7 +28,7 @@ export function BattlesList({ battles, muted = false, maxCompact = 4 }: BattlesL
       <BattleCard battle={top} variant="featured" muted={muted} />
       {rest.length > 0 && (
         <div className="grid grid-cols-[repeat(auto-fit,minmax(300px,1fr))] gap-5">
-          {rest.slice(0, maxCompact).map((battle) => (
+          {rest.slice(0, MAX_COMPACT).map((battle) => (
             <BattleCard key={battle.battle_id} battle={battle} muted={muted} />
           ))}
         </div>

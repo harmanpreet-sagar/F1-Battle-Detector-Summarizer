@@ -10,7 +10,7 @@ export function useSession() {
     '/api/session/current',
     fetcher,
     {
-      refreshInterval: 10000, // Poll every 10 seconds
+      refreshInterval: 10000,
       revalidateOnFocus: false,
     }
   )

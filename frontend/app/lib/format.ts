@@ -1,19 +1,13 @@
 /** Small display helpers shared by the battle and timing components. */
-import type { Tyre } from '../types/api'
+import type { Battle, Tyre } from '../types/api'
 
 export function teamColour(hex: string | null | undefined): string {
   return hex ? `#${hex}` : '#4b5563'
 }
 
-/**
- * A gap in seconds to the thousandth, as F1's own timing screens show it:
- * 0.456, 12.345. One precision everywhere, so a gap reads the same on the
- * timing tower, the battle cards and the score breakdown.
- */
-export const GAP_DECIMALS = 3
-
+/** A gap in seconds to the thousandth, as F1's own timing screens show it. */
 export function formatGap(seconds: number): string {
-  return seconds.toFixed(GAP_DECIMALS)
+  return seconds.toFixed(3)
 }
 
 /** "+0.456" for an interval, "Leader" for P1, an en dash when unknown. */
@@ -41,9 +35,26 @@ export function formatPace(delta: number | null | undefined): string {
   return `${quicker ? '+' : '−'}${Math.abs(delta).toFixed(2)}s/lap`
 }
 
-export function tyreShort(tyre: Tyre | undefined): string | null {
+function tyreShort(tyre: Tyre | undefined): string | null {
   if (!tyre?.compound) return null
   return `${tyre.compound[0]}${tyre.age_laps ?? ''}`
+}
+
+/** Both cars' tyres and their ages, chaser first: "M12 vs H20". Null unless both are known. */
+export function tyreMatchup(battle: Battle): string | null {
+  const chaser = tyreShort(battle.chaser_tyre)
+  const ahead = tyreShort(battle.ahead_tyre)
+  return chaser && ahead ? `${chaser} vs ${ahead}` : null
+}
+
+/** Race time as h:mm:ss. */
+export function formatRaceClock(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const pad = (n: number) => n.toString().padStart(2, '0')
+  return `${h}:${pad(m)}:${pad(s)}`
 }
 
 /** How far the gap has moved across the trend window; negative = closing. */

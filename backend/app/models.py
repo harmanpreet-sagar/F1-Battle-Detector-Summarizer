@@ -1,9 +1,10 @@
 """
 Pydantic models for API request/response schemas.
 """
-from pydantic import BaseModel, Field
-from typing import Literal, Optional, List
 from datetime import datetime
+from typing import List, Literal, Optional
+
+from pydantic import BaseModel, Field
 
 
 class DriverState(BaseModel):
@@ -36,6 +37,8 @@ class DriverState(BaseModel):
 class BattleFlags(BaseModel):
     """Flags indicating special battle conditions."""
     pit_window_active: bool = False
+    # True under any neutralisation: yellow, SC, VSC or red. The frontend reads
+    # it by this name.
     under_yellow: bool = False
     data_quality_warning: bool = False
 

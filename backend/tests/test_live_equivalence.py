@@ -1,5 +1,5 @@
 """
-The live-equivalence test (1.3): replay sees what live polling would have seen.
+The live-equivalence test: replay sees what live polling would have seen.
 
 This is the strongest claim the project makes, so it is tested end to end
 rather than piece by piece. Eight laps of a real race go down two paths:
@@ -29,6 +29,7 @@ from app.openf1_client import OpenF1Client
 from app.pipeline import RacePipeline
 from app.sources import LiveSource
 from app.state import parse_openf1_timestamp
+from tests.fakes import StubHealth
 from tests.replay_fixtures import excerpt_replay, excerpt_store
 
 
@@ -85,15 +86,7 @@ class FakeSessions:
         )
 
 
-class _NoHealth:
-    active_session = True
-
-    def record_successful_position_poll(self):
-        pass
-
-    def record_successful_lap_poll(self):
-        pass
-
+class NoErrorsHealth(StubHealth):
     def record_error(self):
         raise AssertionError("the fake OpenF1 never fails")
 
@@ -108,7 +101,7 @@ def run_live(replay, archive, ticks: int):
         clock.advance(timedelta(seconds=seconds))
 
     source = LiveSource(clock, FakeSessions(replay, clock), client=client,
-                        health=_NoHealth(), sleep=fake_sleep)
+                        health=NoErrorsHealth(), sleep=fake_sleep)
     pipeline = RacePipeline(clock, name="live")
 
     async def drive():

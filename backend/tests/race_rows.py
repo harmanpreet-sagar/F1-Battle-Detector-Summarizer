@@ -3,8 +3,7 @@ A tiny synthetic race, shaped exactly like OpenF1's rows.
 
 Three drivers, four laps, one safety car. It is not a real race and is not
 meant to be: it exists so the store and the timeline can be tested without a
-network and without committing megabytes. The ~10-lap excerpt of a real race
-belongs to 1.8, where it backs the live-equivalence test.
+network. The excerpt of a real race is in `replay_fixtures.py`.
 
 Every helper takes overrides, so a test that cares about one broken field
 builds the whole race and then breaks that field.
@@ -13,7 +12,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from app.replay.store import Manifest, SessionArchive, SessionStore
+from app.replay.manifest import Manifest
+from app.replay.store import SessionArchive, SessionStore
 
 SESSION_KEY = 9999
 # The timing feed opens before the formation lap; the race starts later.

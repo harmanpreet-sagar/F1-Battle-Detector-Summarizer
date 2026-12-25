@@ -1,20 +1,21 @@
 """
 Unit tests for battle detection and scoring.
 """
-import pytest
 from datetime import datetime, timedelta, timezone
 
-from app.models import BattleFlags
-from app.battle import (
-    BattleDetector,
-    calculate_battle_score,
+import pytest
+
+from app.battle import BattleDetector, within_one_second
+from app.config import config
+from app.models import BattleFlags, DriverState
+from app.scoring import (
     calculate_closing_rate,
     calculate_pace_delta,
     detect_pit_window,
+    points_at_stake,
+    rank_score,
     score_breakdown,
 )
-from app.config import config
-from app.models import BattleFlags, DriverState
 
 
 BASE_TIME = datetime(2026, 3, 5, 14, 30, 0, tzinfo=timezone.utc)
@@ -87,7 +88,7 @@ SCORE_CASES = [
 @pytest.mark.parametrize("gap,closing_rate,pace_delta,expected,is_watch", SCORE_CASES)
 def test_battle_score_table(gap, closing_rate, pace_delta, expected, is_watch):
     """Score is stable and the WATCH threshold is actually reachable."""
-    score = calculate_battle_score(gap, closing_rate, pace_delta, BattleFlags())
+    score = score_breakdown(gap, closing_rate, pace_delta, BattleFlags()).score
 
     assert score == pytest.approx(expected, abs=0.001)
     assert (score >= config.BATTLE_WATCH_SCORE) is is_watch
@@ -95,8 +96,8 @@ def test_battle_score_table(gap, closing_rate, pace_delta, expected, is_watch):
 
 def test_battle_score_bounds():
     """Score stays within [0, 1] at both extremes."""
-    assert calculate_battle_score(0.0, -10.0, -10.0, BattleFlags()) <= 1.0
-    assert calculate_battle_score(99.0, 5.0, 5.0, BattleFlags()) >= 0.0
+    assert score_breakdown(0.0, -10.0, -10.0, BattleFlags()).score <= 1.0
+    assert score_breakdown(99.0, 5.0, 5.0, BattleFlags()).score >= 0.0
 
 
 def test_safety_car_penalty():
@@ -104,8 +105,8 @@ def test_safety_car_penalty():
     flags_green = BattleFlags(under_yellow=False)
     flags_yellow = BattleFlags(under_yellow=True)
 
-    score_green = calculate_battle_score(1.0, 0.1, -0.2, flags_green)
-    score_yellow = calculate_battle_score(1.0, 0.1, -0.2, flags_yellow)
+    score_green = score_breakdown(1.0, 0.1, -0.2, flags_green).score
+    score_yellow = score_breakdown(1.0, 0.1, -0.2, flags_yellow).score
 
     assert score_yellow < score_green
     assert score_yellow == score_green * 0.5
@@ -145,7 +146,7 @@ def test_closing_rate_ignores_repeated_interval_samples():
 
 
 def test_closing_rate_falls_back_to_poll_timestamp():
-    """States without gap_updated_at (mock or legacy) still produce a rate."""
+    """States without gap_updated_at still produce a rate."""
     history = [
         make_state(gap_to_ahead_s=1.0, offset_s=0),
         make_state(gap_to_ahead_s=0.7, offset_s=3),
@@ -207,11 +208,12 @@ def test_pace_delta_deduplicates_repeated_lap_times():
 
 
 def test_pace_delta_respects_window():
-    chaser = [make_state(last_lap_time_s=t) for t in (95.0, 90.0, 90.0)]
-    ahead = [make_state(last_lap_time_s=90.0)]
+    """Laps older than the window, like the slow first one here, don't count."""
+    recent = [90.0 + 0.1 * i for i in range(config.BATTLE_PACE_TREND_WINDOW)]
+    chaser = [make_state(last_lap_time_s=t) for t in [95.0, *recent]]
+    ahead = [make_state(last_lap_time_s=t) for t in recent]
 
-    # window=2 drops the outlier first lap; note the repeated 90.0 collapses to one
-    assert calculate_pace_delta(chaser, ahead, window=1) == pytest.approx(0.0)
+    assert calculate_pace_delta(chaser, ahead) == pytest.approx(0.0)
 
 
 def test_pace_delta_none_without_lap_data():
@@ -226,28 +228,6 @@ def test_pace_delta_none_without_lap_data():
 # --------------------------------------------------------------------------
 # Detection end to end
 # --------------------------------------------------------------------------
-
-def build_battle_scenario():
-    """P2 sits 0.3s behind P1, closing, and half a second a lap quicker."""
-    leader_history = [
-        make_state(driver_number=1, position=1, offset_s=0, last_lap_time_s=90.5),
-        make_state(driver_number=1, position=1, offset_s=4, last_lap_time_s=90.5),
-    ]
-    chaser_history = [
-        make_state(
-            driver_number=44, position=2, gap_to_ahead_s=0.35,
-            offset_s=0, gap_offset_s=0, last_lap_time_s=90.0,
-        ),
-        make_state(
-            driver_number=44, position=2, gap_to_ahead_s=0.30,
-            offset_s=4, gap_offset_s=4, last_lap_time_s=90.0,
-        ),
-    ]
-
-    states = [leader_history[-1], chaser_history[-1]]
-    histories = {1: leader_history, 44: chaser_history}
-    return states, histories
-
 
 def poll(sample: int):
     """
@@ -347,7 +327,9 @@ def test_stability_filter_counts_gap_readings_not_polls(detector):
         assert detector.detect(states, histories, now=at(repeat)) == []
 
     assert detector.tracked_count == 1
-    assert detector._tracked["44_1"].distinct_samples == 1
+
+    # The next genuine reading is only the second, so it still can't mature it.
+    assert detector.detect(*poll(1), now=at(1)) == []
 
 
 def test_duration_updates_reports_distinct_readings(detector):
@@ -363,40 +345,34 @@ def test_duration_updates_reports_distinct_readings(detector):
 
 def test_long_running_battle_is_not_evicted(detector):
     """
-    Eviction keys off last_seen, not first_seen. A battle that has been running
-    for an hour is the most interesting thing on track; dropping it resets its
-    duration and flickers it out of the UI for several polls.
+    Eviction keys off when a battle was last seen, not first seen. One that has
+    outlasted the eviction window is still there, with its duration intact.
     """
-    mature(detector)
-
-    # Pretend this battle started long before the eviction window
-    tracked = detector._tracked["44_1"]
-    tracked.first_seen -= timedelta(seconds=config.BATTLE_EVICTION_S * 10)
-
-    battles = detector.detect(
-        *poll(config.BATTLE_MIN_DURATION_UPDATES),
-        now=at(config.BATTLE_MIN_DURATION_UPDATES),
-    )
+    readings = int(config.BATTLE_EVICTION_S / 4.0) + 3
+    for sample in range(readings):
+        battles = detector.detect(*poll(sample), now=at(sample))
 
     assert len(battles) == 1
-    assert battles[0].duration_updates == config.BATTLE_MIN_DURATION_UPDATES + 1
+    assert battles[0].duration_updates == readings
     assert detector.tracked_count == 1
 
 
 def test_battle_evicted_after_absence(detector):
     """A battle that stops being detected is dropped once it goes stale."""
     mature(detector)
-    detector._tracked["44_1"].last_seen -= timedelta(
-        seconds=config.BATTLE_EVICTION_S + 1
-    )
 
-    # A poll where the pair is no longer close enough to register
+    # The pair is no longer close enough to register
     states, histories = poll(config.BATTLE_MIN_DURATION_UPDATES)
     for state in states:
         state.gap_to_ahead_s = None
 
+    last_seen = at(config.BATTLE_MIN_DURATION_UPDATES - 1)
+    window = timedelta(seconds=config.BATTLE_EVICTION_S)
+    detector.detect(states, histories, now=last_seen + window - timedelta(seconds=1))
+    assert detector.tracked_count == 1
+
     assert detector.detect(
-        states, histories, now=at(config.BATTLE_MIN_DURATION_UPDATES)
+        states, histories, now=last_seen + window + timedelta(seconds=1)
     ) == []
     assert detector.tracked_count == 0
 
@@ -408,16 +384,18 @@ def test_battle_evicted_after_absence(detector):
 def test_cache_holds_last_result_without_rerunning_detection(detector):
     """
     /battles/top reads this cache. Reading it must not advance the stability
-    filter - that was the bug where two open browser tabs matured battles twice
-    as fast and zero clients matured them never.
+    filter, or battles would mature faster the more clients are watching.
     """
     mature(detector)
-    tracked_before = detector._tracked["44_1"].distinct_samples
 
     for _ in range(10):
         assert len(detector.latest_battles) == 1
 
-    assert detector._tracked["44_1"].distinct_samples == tracked_before
+    battles = detector.detect(
+        *poll(config.BATTLE_MIN_DURATION_UPDATES),
+        now=at(config.BATTLE_MIN_DURATION_UPDATES),
+    )
+    assert battles[0].duration_updates == config.BATTLE_MIN_DURATION_UPDATES + 1
 
 
 def test_cache_is_empty_before_first_detection(detector):
@@ -479,24 +457,23 @@ def test_pit_stop_detection():
 
 def test_battle_flags_carry_no_unreachable_fields():
     """
-    blue_flag_situation was computed as abs(ahead.position - chaser.position) > 5
-    over *adjacent* positions, so it was always False. Detection pairs adjacent
-    classified positions, and F1 classification already orders by lap count, so a
-    lapped car is never adjacent to the car lapping it - the flag could not be
-    implemented under this pairing model, and a permanently-false field in the
-    API implies a capability that is not there.
+    Detection pairs adjacent classified positions, and a lapped car is never
+    adjacent to the car lapping it, so a blue flag field could only ever be
+    False and would promise something the API can't do.
     """
     assert "blue_flag_situation" not in BattleFlags.model_fields
 
 
-def test_pit_window_flag_is_still_populated(detector):
-    """Deleting the dead pit-window no-op must not disturb the working one."""
+def test_pit_window_penalty_reaches_detection(detector):
+    """A gap that collapses in one poll is a pit stop, not a battle."""
     states, histories = poll(1)
-    # A 15s gap jump is the pit-stop signature detect_pit_window looks for
-    histories[44][-1].gap_to_ahead_s = 20.0
-    histories[44][-2].gap_to_ahead_s = 0.35
+    detector.detect(states, histories, now=at(1))
+    assert detector.tracked_count == 1
 
-    assert detect_pit_window(histories[44]) is True
+    detector.reset()
+    histories[44][-2].gap_to_ahead_s = 20.0
+    detector.detect(states, histories, now=at(1))
+    assert detector.tracked_count == 0
 
 
 @pytest.mark.parametrize("season,expected", [
@@ -507,8 +484,6 @@ def test_pit_window_flag_is_still_populated(detector):
     (None, "Within 1s (Overtake Mode range)"),
 ])
 def test_sub_second_wording_follows_the_rules_of_the_season(season, expected):
-    from app.battle import within_one_second
-
     assert within_one_second(season) == expected
 
 
@@ -523,7 +498,6 @@ def test_score_breakdown_parts_sum_to_score():
     assert parts.gap + parts.closing + parts.pace == pytest.approx(parts.raw)
     assert parts.multiplier == 1.0
     assert parts.score == pytest.approx(parts.raw)
-    assert parts.score == calculate_battle_score(0.6, -0.04, -0.4, BattleFlags())
 
 
 def test_score_breakdown_carries_penalties():
@@ -561,29 +535,21 @@ def test_detected_battle_carries_its_breakdown(detector):
     (11, 0), (19, 0),
 ])
 def test_points_at_stake_is_what_a_swap_moves(ahead, expected):
-    from app.battle import points_at_stake
-
     assert points_at_stake(ahead) == expected
 
 
 def test_equal_fights_are_ranked_by_position():
-    from app.battle import rank_score
-
     assert rank_score(0.6, 5) > rank_score(0.6, 15)
     assert rank_score(0.6, 15) == 0.6  # no points, no boost
     assert rank_score(0.6, 1) == pytest.approx(1.2)  # the lead doubles it
 
 
 def test_a_hot_fight_at_the_back_can_still_beat_a_dull_one_in_the_points():
-    from app.battle import rank_score
-
     assert rank_score(0.75, 15) > rank_score(0.56, 5)
 
 
 def test_battles_come_out_ranked_by_what_they_are_for():
     """Two identical fights, one for P5 and one for P15: P5 goes first."""
-    from app.battle import BattleDetector
-
     def car(number, position, gap):
         return DriverState(
             driver_number=number, full_name=str(number), team_name="T",
@@ -613,4 +579,3 @@ def test_battles_come_out_ranked_by_what_they_are_for():
     assert [b.chaser_position for b in battles] == [6, 16]
     assert battles[0].battle_score == pytest.approx(battles[1].battle_score)
     assert battles[0].points_at_stake == 2 and battles[1].points_at_stake == 0
-

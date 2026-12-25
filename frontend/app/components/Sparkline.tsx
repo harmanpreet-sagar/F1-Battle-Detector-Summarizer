@@ -11,10 +11,9 @@ interface SparklineProps {
   height?: number
   /** Dashed line marking 1.0s (DRS / Overtake Mode range). */
   showOneSecond?: boolean
-  label?: string
 }
 
-export function Sparkline({ data, height = 40, showOneSecond = false, label }: SparklineProps) {
+export function Sparkline({ data, height = 40, showOneSecond = false }: SparklineProps) {
   if (data.length < 2) return null
 
   const width = 800
@@ -31,8 +30,7 @@ export function Sparkline({ data, height = 40, showOneSecond = false, label }: S
 
   const closing = data[data.length - 1] - data[0] < 0
   const colour = closing ? '#4ADE80' : '#F87171'
-  const description =
-    label ?? `Gap ${closing ? 'closing' : 'opening'} from ${formatGap(data[0])}s to ${formatGap(data[data.length - 1])}s`
+  const description = `Gap ${closing ? 'closing' : 'opening'} from ${formatGap(data[0])}s to ${formatGap(data[data.length - 1])}s`
 
   return (
     <svg

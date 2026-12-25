@@ -1,10 +1,10 @@
 """
-Live OpenF1 polling, moved out of main.py's poll loop unchanged.
+Live OpenF1 polling.
 
-Live data sits behind OpenF1's paid Sponsor tier, so this path needs
-OPENF1_API_TOKEN to return anything during a session. It is kept working
-rather than deleted: the pipeline is supposed to be source-agnostic, and a
-live path that has quietly rotted would make that claim untestable.
+Live data sits behind OpenF1's paid Sponsor tier, so this needs
+OPENF1_API_TOKEN to return anything during a session. The deployed site does
+not use it; tests/test_live_equivalence.py does, to prove replay shows exactly
+what live polling would have.
 """
 from datetime import datetime
 from typing import AsyncIterator, Callable, Optional
@@ -57,9 +57,8 @@ class LiveSource:
                 intervals = await self._client.get_latest_intervals(session_key)
                 drivers_data = await self._client.get_drivers(session_key)
 
-                # Timed by the source's clock, which is the wall when live.
-                # Replay refreshes laps on the same cadence (replay/engine.py),
-                # and the live-equivalence test drives this with a fake clock.
+                # The source's clock, not the wall, so a test can drive it.
+                # Replay refreshes laps on the same cadence (replay/engine.py).
                 now = self.clock.now()
                 if laps_fetched_at is None or (now - laps_fetched_at).total_seconds() >= config.POLL_LAPS_INTERVAL_S:
                     cached_laps = await self._client.get_latest_laps(
@@ -96,9 +95,6 @@ class LiveSource:
                 self._health.record_error()
                 await self._sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, max_retry_delay)
-
-            except asyncio.CancelledError:
-                raise
 
             except Exception as e:
                 logger.exception(f"Unexpected error in position polling: {e}")

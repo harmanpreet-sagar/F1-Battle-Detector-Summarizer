@@ -4,11 +4,11 @@
  * compact card.
  */
 import type { Battle } from '../types/api'
-import { closingLabel, formatClosing, formatGap, formatPace, teamColour, trendDelta, tyreShort } from '../lib/format'
+import { closingLabel, formatClosing, formatGap, formatPace, teamColour, trendDelta, tyreMatchup } from '../lib/format'
 import { IntensityTag } from './IntensityTag'
 import { ScoreBreakdown } from './ScoreBreakdown'
 import { Sparkline } from './Sparkline'
-import { TyreFromBattle } from './TyreBadge'
+import { TyreBadge } from './TyreBadge'
 
 interface BattleCardProps {
   battle: Battle
@@ -18,12 +18,12 @@ interface BattleCardProps {
 }
 
 function Side({ battle, side, large }: { battle: Battle; side: 'chaser' | 'ahead'; large: boolean }) {
-  const position = side === 'chaser' ? battle.chaser_position : battle.ahead_position
-  const acronym = side === 'chaser' ? battle.chaser_acronym : battle.ahead_acronym
-  const name = side === 'chaser' ? battle.chaser_name : battle.ahead_name
-  const team = side === 'chaser' ? battle.chaser_team : battle.ahead_team
-  const colour = side === 'chaser' ? battle.chaser_team_colour : battle.ahead_team_colour
-  const tyre = side === 'chaser' ? battle.chaser_tyre : battle.ahead_tyre
+  const position = battle[`${side}_position` as const]
+  const acronym = battle[`${side}_acronym` as const]
+  const name = battle[`${side}_name` as const]
+  const team = battle[`${side}_team` as const]
+  const colour = battle[`${side}_team_colour` as const]
+  const tyre = battle[`${side}_tyre` as const]
 
   return (
     <div className="flex items-center gap-2.5">
@@ -46,7 +46,7 @@ function Side({ battle, side, large }: { battle: Battle; side: 'chaser' | 'ahead
           >
             {acronym || name || '?'}
           </span>
-          {large && <TyreFromBattle tyre={tyre} showAge />}
+          {large && <TyreBadge compound={tyre?.compound} ageLaps={tyre?.age_laps} showAge />}
         </div>
       </div>
     </div>
@@ -95,12 +95,10 @@ function Flags({ battle }: { battle: Battle }) {
 }
 
 function FeaturedCard({ battle }: { battle: Battle }) {
-  const chaserTyre = tyreShort(battle.chaser_tyre)
-  const aheadTyre = tyreShort(battle.ahead_tyre)
   const stats = [
     { label: closingLabel(battle.closing_rate_s_per_s), value: formatClosing(battle.closing_rate_s_per_s) },
     { label: 'Pace Δ', value: formatPace(battle.pace_delta_s_per_lap) },
-    { label: 'Tyres', value: chaserTyre && aheadTyre ? `${chaserTyre} vs ${aheadTyre}` : '–' },
+    { label: 'Tyres', value: tyreMatchup(battle) ?? '–' },
     { label: 'Score', value: battle.battle_score.toFixed(2) },
   ]
 
@@ -140,12 +138,10 @@ function FeaturedCard({ battle }: { battle: Battle }) {
 }
 
 function CompactCard({ battle }: { battle: Battle }) {
-  const chaserTyre = tyreShort(battle.chaser_tyre)
-  const aheadTyre = tyreShort(battle.ahead_tyre)
   const line = [
     `${closingLabel(battle.closing_rate_s_per_s)} ${formatClosing(battle.closing_rate_s_per_s)}`,
     formatPace(battle.pace_delta_s_per_lap),
-    chaserTyre && aheadTyre ? `${chaserTyre} vs ${aheadTyre}` : null,
+    tyreMatchup(battle),
   ].filter(Boolean)
 
   return (
